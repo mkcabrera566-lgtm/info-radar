@@ -38,3 +38,10 @@ info-radar/
 - SQLite 连接必须开启 WAL 模式并设置合理 `busy_timeout`，避免定时采集与前端查询并发锁库。
 - 单元测试严禁依赖真实外网请求，外部 HTTP / LLM 调用必须通过 Mock 或假数据测试。
 - 外部 LLM API Key 留空时，系统必须平滑降级为本地关键词规则打分，保证零配置即可启动演示。
+- **Windows UTF-8 编码红线**：任何读写包含中文字符的源码、配置或测试文件时，必须使用 UTF-8 编码（如 Python `encoding="utf-8"` / PowerShell `-Encoding utf8`），严禁引入 `???` 乱码。
+
+## 5. Gemini → Codex 模型分级派单策略
+由反重力（Gemini）根据工单复杂度动态指定模型与思考深度（`model_reasoning_effort`）：
+- **简单任务**（改文案/样式、加简单配置项、局部小修、常规单测）：`-m gpt-6.1-terra -c model_reasoning_effort="low"`（常规小功能用 `"medium"`）。
+- **复杂任务**（多模块联调、数据库迁移、并发与定时调度、新核心模块）：`-m gpt-6.1-sol -c model_reasoning_effort="medium"`。
+- **高难攻坚 / 红队审查**（架构挑刺、棘手 Bug 根因排查、高风险重构）：`-m gpt-6.1-sol -c model_reasoning_effort="high"`。
