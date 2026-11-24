@@ -28,7 +28,7 @@ info-radar/
 - **后端安装依赖**：`cd backend; uv sync --extra dev`
 - **后端运行测试**：`cd backend; uv run pytest -v`
 - **后端代码检查**：`cd backend; uv run ruff check app tests`
-- **后端启动服务**：`cd backend; uv run uvicorn app.main:app --reload --port 8000`
+- **后端启动服务（强制单 worker）**：`cd backend; uv run uvicorn app.main:app --reload --port 8000 --workers 1`
 - **前端安装依赖**：`cd frontend; npm install`
 - **前端构建验收**：`cd frontend; npm run build`
 - **前端启动开发**：`cd frontend; npm run dev`
