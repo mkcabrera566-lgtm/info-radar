@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
 | `name` | TEXT | NOT NULL，展示名称 |
-| `type` | TEXT | NOT NULL，枚举：`rss` \| `github_releases` \| `hackernews` |
+| `type` | TEXT | NOT NULL，枚举：`rss` \| `github_releases` \| `hackernews` \| `github_trending` |
 | `config_json` | TEXT | NOT NULL，JSON 字符串 |
 | `enabled` | INTEGER | NOT NULL DEFAULT 1（1=启用，0=停用） |
 | `last_fetched_at` | TEXT | ISO-8601 UTC 字符串，**可为 NULL** |
@@ -51,7 +51,7 @@
 
 ### 2.2 信息源管理
 - `GET /api/sources` → `Source[]`
-- `POST /api/sources` → 请求体 `{"name": string, "type": "rss" | "github_releases" | "hackernews", "config": Record<string, unknown>, "enabled"?: boolean}`，返回 `201 Created` 与 `Source`
+- `POST /api/sources` → 请求体 `{"name": string, "type": "rss" | "github_releases" | "hackernews" | "github_trending", "config": Record<string, unknown>, "enabled"?: boolean}`，返回 `201 Created` 与 `Source`
 - `PATCH /api/sources/{id}` → 请求体 `{"name"?: string, "config"?: Record<string, unknown>, "enabled"?: boolean}`，返回 `Source`
 - `DELETE /api/sources/{id}` → 返回 `{"deleted": true}`
 
@@ -60,7 +60,7 @@
 interface Source {
   id: number;
   name: string;
-  type: "rss" | "github_releases" | "hackernews";
+  type: "rss" | "github_releases" | "hackernews" | "github_trending";
   config: Record<string, unknown>;
   enabled: boolean;
   last_fetched_at: string | null;
@@ -92,7 +92,7 @@ interface Item {
   id: number;
   source_id: number;
   source_name: string;
-  source_type: "rss" | "github_releases" | "hackernews";
+  source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
   title: string;
   url: string;
   summary: string;             // 非空字符串，无摘要时为 ""
@@ -138,7 +138,7 @@ interface Item {
 为保证 `T001` 与 `T002` 无缝衔接，固定以下 Python 模型与 Repository 接口（`db.py` 统一负责 `config_json` / `tags_json` 编解码，上层只操作 Python `dict` / `list`）：
 
 ### 3.1 `backend/app/models.py` 必须导出
-- `SourceType = Literal["rss", "github_releases", "hackernews"]`
+- `SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]`
 - `CollectedItem(BaseModel)`：`fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `published_at: str | None = None`
 - `ItemCreate(BaseModel)`：`source_id: int`, `fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `summary: str = ""`, `score: int = 5`, `tags: list[str] = Field(default_factory=list)`, `published_at: str | None = None`, `fetched_at: str | None = None`
 - `SourceOut(BaseModel)`（字段同第 2.2 节 `Source`）

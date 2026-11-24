@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-SourceType = Literal["rss", "github_releases", "hackernews"]
+SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]
 
 
 class CollectedItem(BaseModel):

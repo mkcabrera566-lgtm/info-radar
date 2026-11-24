@@ -40,11 +40,16 @@ class RadarRepository:
             raise
         return connection
 
-    def _write(self, operation: Callable[[sqlite3.Connection], T]) -> T:
+    def _write(
+        self, operation: Callable[[sqlite3.Connection], T], *, foreign_keys: bool = True
+    ) -> T:
         delays = (0.1, 0.3, 0.6)
         for attempt in range(4):
             try:
                 with closing(self._connect()) as connection, connection:
+                    if not foreign_keys:
+                        # Table rebuilds must preserve child rows while replacing their parent.
+                        connection.execute("PRAGMA foreign_keys=OFF")
                     connection.execute("BEGIN IMMEDIATE")
                     return operation(connection)
             except sqlite3.OperationalError as error:
@@ -69,15 +74,34 @@ class RadarRepository:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         def initialize(connection):
-            connection.execute("""CREATE TABLE IF NOT EXISTS sources (
+            source_schema = """CREATE TABLE IF NOT EXISTS sources (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
-                type TEXT NOT NULL CHECK(type IN ('rss', 'github_releases', 'hackernews')),
+                type TEXT NOT NULL CHECK(type IN (
+                    'rss', 'github_releases', 'hackernews', 'github_trending')),
                 config_json TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 last_fetched_at TEXT,
                 last_error TEXT,
-                created_at TEXT NOT NULL)""")
+                created_at TEXT NOT NULL)"""
+            connection.execute(source_schema)
+            existing_schema = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='sources'"
+            ).fetchone()[0]
+            if "github_trending" not in existing_schema:
+                sequence = connection.execute(
+                    "SELECT seq FROM sqlite_sequence WHERE name='sources'"
+                ).fetchone()
+                connection.execute(source_schema.replace("IF NOT EXISTS sources", "sources_updated"))
+                connection.execute("INSERT INTO sources_updated SELECT * FROM sources")
+                connection.execute("DROP TABLE sources")
+                connection.execute("ALTER TABLE sources_updated RENAME TO sources")
+                if sequence:
+                    connection.execute(
+                        "UPDATE sqlite_sequence SET seq=? WHERE name='sources'", (sequence[0],)
+                    )
+                if connection.execute("PRAGMA foreign_key_check").fetchone():
+                    raise sqlite3.IntegrityError("Foreign key violation during source type migration")
             connection.execute("""CREATE TABLE IF NOT EXISTS items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -109,7 +133,7 @@ class RadarRepository:
                         (name, kind, json.dumps(config), _utc()),
                     )
 
-        self._write(initialize)
+        self._write(initialize, foreign_keys=False)
 
     def list_sources(self, enabled_only: bool = False) -> list[SourceOut]:
         with closing(self._connect()) as connection:

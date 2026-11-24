@@ -20,6 +20,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  TrendingUp,
   X,
 } from 'lucide-react'
 import {
@@ -47,12 +48,14 @@ const getErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : '操作失败，请重试'
 
 function SourceTypeIcon({ type, size = 15 }: { type: SourceType; size?: number }) {
+  if (type === 'github_trending') return <TrendingUp size={size} className="shrink-0 text-[#137333]" />
   if (type === 'github_releases') return <GitBranch size={size} className="shrink-0 text-[#444746]" />
   if (type === 'hackernews') return <Flame size={size} className="shrink-0 text-[#ea8600]" />
   return <Rss size={size} className="shrink-0 text-[#1a73e8]" />
 }
 
 function sourceTypeLabel(type: SourceType) {
+  if (type === 'github_trending') return 'GitHub 热门项目'
   if (type === 'github_releases') return 'GitHub Releases'
   if (type === 'hackernews') return 'Hacker News'
   return 'RSS / Atom'
@@ -991,6 +994,9 @@ function SourceModal({
   const [url, setUrl] = useState('')
   const [repo, setRepo] = useState('')
   const [limit, setLimit] = useState(30)
+  const [days, setDays] = useState(7)
+  const [language, setLanguage] = useState('')
+  const [trendingLimit, setTrendingLimit] = useState(15)
   const [enabled, setEnabled] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -1022,7 +1028,9 @@ function SourceModal({
             ? { url: url.trim() }
             : type === 'github_releases'
               ? { repo: repo.trim() }
-              : { limit },
+              : type === 'github_trending'
+                ? { days, language: language.trim(), limit: trendingLimit }
+                : { limit },
       })
       onCreated()
     } catch (e) {
@@ -1058,7 +1066,7 @@ function SourceModal({
           </button>
         </div>
         <p className="mt-1 text-[13px] text-[#5f6368]">
-          支持 RSS 订阅、GitHub Releases 与 Hacker News。
+          支持 RSS 订阅、GitHub Releases、GitHub 热门项目与 Hacker News。
         </p>
 
         <div className="mt-5 flex flex-col gap-4">
@@ -1084,6 +1092,7 @@ function SourceModal({
             >
               <option value="rss">RSS / Atom 订阅</option>
               <option value="github_releases">GitHub Releases</option>
+              <option value="github_trending">GitHub 热门项目</option>
               <option value="hackernews">Hacker News</option>
             </select>
           </label>
@@ -1116,16 +1125,46 @@ function SourceModal({
             </label>
           )}
 
-          {type === 'hackernews' && (
+          {type === 'github_trending' && (
+            <>
+              <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">
+                最近创建天数
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  required
+                  value={days}
+                  onChange={(e) => setDays(Number(e.target.value))}
+                  className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">
+                编程语言（可选）
+                <input
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  placeholder="例如：Python，留空为全部语言"
+                  className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
+                />
+              </label>
+            </>
+          )}
+
+          {(type === 'hackernews' || type === 'github_trending') && (
             <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">
               抓取条数
               <input
                 type="number"
                 min={1}
-                max={200}
+                max={type === 'github_trending' ? 50 : 200}
                 required
-                value={limit}
-                onChange={(e) => setLimit(Number(e.target.value))}
+                value={type === 'github_trending' ? trendingLimit : limit}
+                onChange={(e) => {
+                  const value = Number(e.target.value)
+                  if (type === 'github_trending') setTrendingLimit(value)
+                  else setLimit(value)
+                }}
                 className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
               />
             </label>

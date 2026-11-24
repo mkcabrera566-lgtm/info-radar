@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import httpx
@@ -219,6 +220,124 @@ def mock_http(monkeypatch):
 SEND = httpx.AsyncClient.send
 
 
+@pytest.mark.parametrize(
+    "config,days,limit,min_stars,language",
+    [
+        ({}, 7, 15, 50, ""),
+        ({"days": 30, "limit": 10, "min_stars": 100, "language": "Python"},
+         30, 10, 100, "Python"),
+        ({"days": 0, "limit": 0}, 1, 1, 50, ""),
+        ({"days": 120, "limit": 100}, 90, 50, 50, ""),
+    ],
+)
+async def test_github_trending(mock_http, monkeypatch, config, days, limit, min_stars, language):
+    from app.collectors import github_trending
+    from app.collectors.base import make_fingerprint
+    from app.collectors.registry import get_collector
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == UTC
+            return cls(2026, 11, 24, 0, 30, tzinfo=UTC)
+
+    monkeypatch.setattr(github_trending, "datetime", FixedDateTime)
+    today = datetime(2026, 11, 24).date()
+
+    def handler(request):
+        assert str(request.url.copy_with(query=None)) == (
+            "https://api.github.com/search/repositories"
+        )
+        assert request.headers["Accept"] == "application/vnd.github+json"
+        expected = f"created:>{today - timedelta(days=days)} stars:>={min_stars}"
+        if language:
+            expected += f" language:{language}"
+        assert dict(request.url.params) == {
+            "q": expected, "sort": "stars", "order": "desc", "per_page": str(limit)
+        }
+        return httpx.Response(200, json={"items": [
+            {
+                "id": 42, "full_name": "example/radar",
+                "html_url": "https://github.com/example/radar",
+                "stargazers_count": 1234, "description": "A useful radar",
+                "language": "Python", "topics": ["ai", "feeds"],
+                "created_at": "2026-11-20T00:00:00Z",
+                "pushed_at": "2026-11-24T00:00:00Z",
+            },
+            {
+                "id": 43, "full_name": "example/empty",
+                "html_url": "https://github.com/example/empty",
+                "stargazers_count": 50, "description": None,
+                "language": None, "topics": [], "created_at": None,
+                "pushed_at": "2026-11-23T00:00:00Z",
+            },
+        ]})
+
+    mock_http(handler)
+    items = await get_collector("github_trending").fetch(config)
+    assert len(items) == 2
+    assert items[0].title == "example/radar (★ 1,234)"
+    assert items[0].url == "https://github.com/example/radar"
+    assert items[0].raw_content == "A useful radar | Lang: Python | Topics: ai, feeds"
+    assert items[0].published_at == "2026-11-20T00:00:00Z"
+    assert items[0].fingerprint == make_fingerprint(
+        "github_trending", "https://github.com/example/radar", "42"
+    )
+    assert "None" not in items[1].raw_content
+    assert items[1].published_at == "2026-11-23T00:00:00Z"
+
+
+async def test_github_trending_empty_results(mock_http):
+    from app.collectors.registry import get_collector
+
+    mock_http(lambda request: httpx.Response(200, json={"items": []}))
+    assert await get_collector("github_trending").fetch({}) == []
+
+
+def test_github_trending_source_and_items(repo):
+    from app.models import ItemCreate
+
+    source = repo.create_source("热门项目", "github_trending", {"days": 7})
+    assert repo.get_source(source.id).type == "github_trending"
+    assert repo.insert_items([
+        ItemCreate(source_id=source.id, fingerprint="repo42", title="Project", url="https://test")
+    ]) == 1
+    assert repo.list_items(source_id=source.id)[0][0].source_type == "github_trending"
+
+
+def test_github_trending_upgrades_existing_source_constraint(repo):
+    from app.models import ItemCreate
+
+    # Reproduce a database created before github_trending was added.
+    with repo._connect() as connection:
+        connection.execute("DROP TABLE sources")
+        connection.execute("""CREATE TABLE sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL CHECK(type IN ('rss', 'github_releases', 'hackernews')),
+            config_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+            last_fetched_at TEXT, last_error TEXT, created_at TEXT NOT NULL)""")
+    original = repo.create_source("Existing RSS", "rss", {"url": "https://test/feed"})
+    repo.insert_items([
+        ItemCreate(source_id=original.id, fingerprint="old", title="Saved", url="https://test")
+    ])
+    removed = repo.create_source("Removed", "rss", {})
+    repo.delete_source(removed.id)
+
+    repo.init_db(seed_defaults=False)
+    assert repo.get_source(original.id) == original
+    assert repo.list_items()[0][0].title == "Saved"
+    trending = repo.create_source("热门项目", "github_trending", {})
+    assert trending.id > removed.id
+    repo.init_db(seed_defaults=False)
+    assert repo.get_source(trending.id).type == "github_trending"
+    with repo._connect() as connection:
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    repo.delete_source(original.id)
+    assert repo.list_items()[1] == 0
+
+
 async def test_rss(mock_http):
     from app.collectors.registry import get_collector
 
@@ -299,6 +418,7 @@ async def test_hackernews_concurrency(mock_http):
         ("rss", {"url": "https://test/feed"}),
         ("github_releases", {"repo": "a/b"}),
         ("hackernews", {}),
+        ("github_trending", {}),
     ],
 )
 async def test_http_errors_propagate(mock_http, kind, config):

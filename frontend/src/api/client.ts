@@ -1,4 +1,4 @@
-export type SourceType = 'rss' | 'github_releases' | 'hackernews'
+export type SourceType = 'rss' | 'github_releases' | 'hackernews' | 'github_trending'
 export interface Source {
   id: number; name: string; type: SourceType; config: Record<string, unknown>; enabled: boolean
   last_fetched_at: string | null; last_error: string | null; created_at: string
