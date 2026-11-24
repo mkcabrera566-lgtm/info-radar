@@ -316,7 +316,8 @@ def test_github_trending_upgrades_existing_source_constraint(repo):
             name TEXT NOT NULL,
             type TEXT NOT NULL CHECK(type IN ('rss', 'github_releases', 'hackernews')),
             config_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-            last_fetched_at TEXT, last_error TEXT, created_at TEXT NOT NULL)""")
+            last_fetched_at TEXT, last_error TEXT, created_at TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '???')""")
     original = repo.create_source("Existing RSS", "rss", {"url": "https://test/feed"})
     repo.insert_items([
         ItemCreate(source_id=original.id, fingerprint="old", title="Saved", url="https://test")
@@ -499,3 +500,32 @@ async def test_malformed_feed(mock_http):
     mock_http(lambda request: httpx.Response(200, content=b"<broken"))
     with pytest.raises(ValueError, match="Invalid"):
         await get_collector("rss").fetch({"url": "https://test/feed"})
+
+
+def test_reader_columns_migrate_old_database(tmp_path):
+    import sqlite3
+
+    from app.db import RadarRepository
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as connection:
+        connection.executescript("""
+            CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+              type TEXT NOT NULL CHECK(type IN ('rss', 'github_trending')), config_json TEXT NOT NULL,
+              enabled INTEGER NOT NULL DEFAULT 1, last_fetched_at TEXT, last_error TEXT,
+              created_at TEXT NOT NULL);
+            CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER NOT NULL,
+              fingerprint TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+              raw_content TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
+              score INTEGER NOT NULL DEFAULT 5, tags_json TEXT NOT NULL DEFAULT '[]',
+              published_at TEXT, fetched_at TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0,
+              is_starred INTEGER NOT NULL DEFAULT 0, UNIQUE(source_id, fingerprint));
+            INSERT INTO sources(name,type,config_json,created_at) VALUES ('old','rss','{}','2026-01-01');
+            INSERT INTO items(source_id,fingerprint,title,url,fetched_at) VALUES (1,'a','old','https://a','2026-01-01');
+        """)
+    repo = RadarRepository(path)
+    repo.init_db(seed_defaults=False)
+    repo.init_db(seed_defaults=False)
+    assert repo.get_source(1).category == "???"
+    assert repo.get_item(1).deep_analysis == ""
+    assert repo.get_item(1).title == "old"

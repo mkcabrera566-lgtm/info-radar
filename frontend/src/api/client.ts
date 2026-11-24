@@ -1,10 +1,10 @@
 export type SourceType = 'rss' | 'github_releases' | 'hackernews' | 'github_trending'
 export interface Source {
-  id: number; name: string; type: SourceType; config: Record<string, unknown>; enabled: boolean
+  id: number; name: string; category: string; type: SourceType; config: Record<string, unknown>; enabled: boolean
   last_fetched_at: string | null; last_error: string | null; created_at: string
 }
 export interface Item {
-  id: number; source_id: number; source_name: string; source_type: SourceType
+  id: number; source_id: number; source_name: string; source_type: SourceType; source_category: string; deep_analysis: string
   title: string; url: string; summary: string; score: number; tags: string[]
   published_at: string | null; fetched_at: string; is_read: boolean; is_starred: boolean
 }
@@ -16,10 +16,10 @@ export interface FetchRunResult {
   errors: Array<{ source_id: number; error: string }>
 }
 export interface ItemQuery {
-  source_id?: number; min_score?: number; is_read?: boolean; is_starred?: boolean
+  category?: string; source_id?: number; min_score?: number; is_read?: boolean; is_starred?: boolean
   since?: string; q?: string; limit?: number; offset?: number
 }
-export interface SourceCreate { name: string; type: SourceType; config: Record<string, unknown>; enabled?: boolean }
+export interface SourceCreate { category?: string; name: string; type: SourceType; config: Record<string, unknown>; enabled?: boolean }
 const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api').replace(/\/$/, '')
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
@@ -37,6 +37,8 @@ export const api = {
     return request<{ items: Item[]; total: number }>(`/items?${params}`, { signal })
   },
   updateItem: (id: number, body: { is_read?: boolean; is_starred?: boolean }) => request<Item>(`/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  analyzeItem: (id: number, force = false) => request<Item>(`/items/${id}/analyze`, { method: 'POST', body: JSON.stringify({ force }) }),
+  resummarize: (payload: { limit?: number; min_score?: number; category?: string } = {}) => request<{ updated: number; failed: number }>('/items/resummarize', { method: 'POST', body: JSON.stringify(payload) }),
   digest: () => request<DigestToday>('/digest/today'),
   runFetch: (source_id?: number) => request<FetchRunResult>('/fetch/run', { method: 'POST', body: JSON.stringify(source_id === undefined ? {} : { source_id }) }),
 }

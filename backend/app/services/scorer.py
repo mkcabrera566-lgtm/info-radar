@@ -67,3 +67,26 @@ async def score_and_summarize(title: str, raw_content: str, keywords: list[str])
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             logger.warning("LLM scoring failed; using keyword rules")
     return _rule_score(title, raw_content, keywords)
+
+
+async def analyze_item(title: str, raw_content: str, url: str) -> str:
+    if not settings.llm_api_key.strip():
+        return "?????????????? LLM_API_KEY?"
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            response = await client.post(
+                f"{settings.llm_base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+                json={"model": settings.llm_model, "messages": [
+                    {"role": "system", "content": "???????????????????????????????????????????"},
+                    {"role": "user", "content": json.dumps({"title": title, "content": raw_content, "url": url}, ensure_ascii=False)},
+                ]},
+            )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("Empty analysis")
+            return content.strip()
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        logger.warning("LLM analysis failed")
+        return "??????????AI ?????????????"

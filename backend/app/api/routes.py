@@ -1,12 +1,15 @@
+import asyncio
 from datetime import UTC, datetime, time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.config import settings
 from app.db import RadarRepository
 from app.models import ItemOut, SourceOut, SourceType
 from app.services.pipeline import FetchRunResult, run_fetch
+from app.services.scorer import analyze_item, score_and_summarize
 
 router = APIRouter(prefix="/api")
 
@@ -23,6 +26,7 @@ class SourceCreate(BaseModel):
     type: SourceType
     config: dict
     enabled: bool = True
+    category: str = "???"
 
 
 class PatchModel(BaseModel):
@@ -36,6 +40,7 @@ class PatchModel(BaseModel):
 
 
 class SourcePatch(PatchModel):
+    category: str | None = None
     name: str | None = None
     config: dict | None = None
     enabled: bool | None = None
@@ -75,7 +80,7 @@ def list_sources(repo: Repository):
 
 @router.post("/sources", status_code=201, response_model=SourceOut)
 def create_source(body: SourceCreate, repo: Repository):
-    return repo.create_source(body.name, body.type, body.config, body.enabled)
+    return repo.create_source(body.name, body.type, body.config, body.enabled, body.category)
 
 
 @router.patch("/sources/{source_id}", response_model=SourceOut)
@@ -97,6 +102,7 @@ def delete_source(source_id: int, repo: Repository) -> dict:
 def list_items(
     repo: Repository,
     source_id: int | None = None,
+    category: str | None = None,
     min_score: Annotated[int, Query(ge=0, le=10)] = 0,
     is_read: bool | None = None,
     is_starred: bool | None = None,
@@ -107,6 +113,7 @@ def list_items(
 ):
     items, total = repo.list_items(
         source_id=source_id,
+        category=category,
         min_score=min_score,
         is_read=is_read,
         is_starred=is_starred,
@@ -116,6 +123,50 @@ def list_items(
         offset=offset,
     )
     return ItemPage(items=items, total=total)
+
+
+class AnalyzeRequest(BaseModel):
+    force: bool = False
+
+
+class ResummarizeRequest(BaseModel):
+    limit: int = Field(default=15, ge=1, le=50)
+    min_score: int = Field(default=7, ge=0, le=10)
+    category: str | None = None
+
+
+@router.post("/items/resummarize")
+async def resummarize(repo: Repository, body: ResummarizeRequest | None = None):
+    body = body or ResummarizeRequest()
+    items, _ = repo.list_items(category=body.category, min_score=body.min_score,
+                               limit=body.limit, score_order=True)
+    semaphore = asyncio.Semaphore(3)
+    keywords = [word.strip() for word in settings.interest_keywords.split(",") if word.strip()]
+
+    async def process(item):
+        try:
+            async with semaphore:
+                result = await score_and_summarize(item.title, item.raw_content, keywords)
+            return repo.update_item_scoring(item.id, result.score, result.summary, result.tags) is not None
+        except Exception:  # noqa: BLE001 - count failures independently per item
+            return False
+
+    results = await asyncio.gather(*(process(item) for item in items))
+    return {"updated": sum(results), "failed": len(results) - sum(results)}
+
+
+@router.post("/items/{item_id}/analyze", response_model=ItemOut)
+async def analyze(item_id: int, repo: Repository, body: AnalyzeRequest | None = None):
+    item = repo.get_item(item_id)
+    if item is None:
+        raise HTTPException(404, "Item not found")
+    if item.deep_analysis.strip() and not (body and body.force):
+        return item
+    analysis = await analyze_item(item.title, item.raw_content, item.url)
+    updated = repo.update_item_analysis(item_id, analysis)
+    if updated is None:
+        raise HTTPException(404, "Item not found")
+    return updated
 
 
 @router.patch("/items/{item_id}", response_model=ItemOut)

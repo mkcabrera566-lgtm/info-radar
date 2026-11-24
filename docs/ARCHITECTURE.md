@@ -32,6 +32,7 @@
 | `title` | TEXT | NOT NULL |
 | `url` | TEXT | NOT NULL |
 | `raw_content` | TEXT | NOT NULL DEFAULT `''` |
+| `deep_analysis` | TEXT | NOT NULL DEFAULT `''`??????? |
 | `summary` | TEXT | NOT NULL DEFAULT `''`（AI 或规则摘要，无摘要时为空串而非 NULL） |
 | `score` | INTEGER | NOT NULL DEFAULT 5（1~10 相关性评分） |
 | `tags_json` | TEXT | NOT NULL DEFAULT `'[]'`（JSON 字符串数组） |
@@ -51,8 +52,8 @@
 
 ### 2.2 信息源管理
 - `GET /api/sources` → `Source[]`
-- `POST /api/sources` → 请求体 `{"name": string, "type": "rss" | "github_releases" | "hackernews" | "github_trending", "config": Record<string, unknown>, "enabled"?: boolean}`，返回 `201 Created` 与 `Source`
-- `PATCH /api/sources/{id}` → 请求体 `{"name"?: string, "config"?: Record<string, unknown>, "enabled"?: boolean}`，返回 `Source`
+- `POST /api/sources` → 请求体 `{"name": string, "type": "rss" | "github_releases" | "hackernews" | "github_trending", "config": Record<string, unknown>, "enabled"?: boolean, "category"?: string}`，返回 `201 Created` 与 `Source`
+- `PATCH /api/sources/{id}` → 请求体 `{"name"?: string, "config"?: Record<string, unknown>, "enabled"?: boolean, "category"?: string}`，返回 `Source`
 - `DELETE /api/sources/{id}` → 返回 `{"deleted": true}`
 
 `Source` 响应类型（严格可空性）：
@@ -60,6 +61,7 @@
 interface Source {
   id: number;
   name: string;
+  category: string;
   type: "rss" | "github_releases" | "hackernews" | "github_trending";
   config: Record<string, unknown>;
   enabled: boolean;
@@ -73,6 +75,7 @@ interface Source {
 - `GET /api/items`
   - Query 参数：
     - `source_id?: number`
+    - `category?: string`????????
     - `min_score?: number`（默认 0）
     - `is_read?: boolean`
     - `is_starred?: boolean`
@@ -92,6 +95,8 @@ interface Item {
   id: number;
   source_id: number;
   source_name: string;
+  source_category: string;
+  deep_analysis: string;
   source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
   title: string;
   url: string;

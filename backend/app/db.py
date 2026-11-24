@@ -12,7 +12,7 @@ from typing import TypeVar
 from app.models import ItemCreate, ItemOut, SourceOut, SourceType
 
 T = TypeVar("T")
-ITEM_SELECT = """SELECT i.*, s.name AS source_name, s.type AS source_type
+ITEM_SELECT = """SELECT i.*, s.name AS source_name, s.type AS source_type, s.category AS source_category
                  FROM items i JOIN sources s ON s.id = i.source_id"""
 ITEM_ORDER = " ORDER BY i.score DESC, COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC"
 
@@ -83,7 +83,8 @@ class RadarRepository:
                 enabled INTEGER NOT NULL DEFAULT 1,
                 last_fetched_at TEXT,
                 last_error TEXT,
-                created_at TEXT NOT NULL)"""
+                created_at TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '???')"""
             connection.execute(source_schema)
             existing_schema = connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='sources'"
@@ -93,7 +94,9 @@ class RadarRepository:
                     "SELECT seq FROM sqlite_sequence WHERE name='sources'"
                 ).fetchone()
                 connection.execute(source_schema.replace("IF NOT EXISTS sources", "sources_updated"))
-                connection.execute("INSERT INTO sources_updated SELECT * FROM sources")
+                columns = [row[1] for row in connection.execute("PRAGMA table_info(sources)")]
+                shared = ",".join(columns)
+                connection.execute(f"INSERT INTO sources_updated ({shared}) SELECT {shared} FROM sources")
                 connection.execute("DROP TABLE sources")
                 connection.execute("ALTER TABLE sources_updated RENAME TO sources")
                 if sequence:
@@ -117,6 +120,13 @@ class RadarRepository:
                 is_read INTEGER NOT NULL DEFAULT 0,
                 is_starred INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source_id, fingerprint))""")
+            for table, column, definition in (
+                ("sources", "category", "TEXT NOT NULL DEFAULT '???'"),
+                ("items", "deep_analysis", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_items_fetched ON items(fetched_at)")
             if seed_defaults and not connection.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
                 for name, kind, config in [
@@ -150,14 +160,15 @@ class RadarRepository:
             return self._source(row) if row else None
 
     def create_source(
-        self, name: str, source_type: SourceType, config: dict, enabled: bool = True
+        self, name: str, source_type: SourceType, config: dict, enabled: bool = True,
+        category: str = "???"
     ) -> SourceOut:
         config_json = json.dumps(config, ensure_ascii=False)
 
         def create(connection):
             cursor = connection.execute(
-                "INSERT INTO sources(name,type,config_json,enabled,created_at) VALUES (?,?,?,?,?)",
-                (name, source_type, config_json, enabled, _utc()),
+                "INSERT INTO sources(name,type,config_json,enabled,created_at,category) VALUES (?,?,?,?,?,?)",
+                (name, source_type, config_json, enabled, _utc(), category),
             )
             return self._source(
                 connection.execute(
@@ -173,9 +184,11 @@ class RadarRepository:
         name: str | None = None,
         config: dict | None = None,
         enabled: bool | None = None,
+        category: str | None = None,
     ) -> SourceOut | None:
         fields = {
             "name": name,
+            "category": category,
             "config_json": json.dumps(config, ensure_ascii=False) if config is not None else None,
             "enabled": enabled,
         }
@@ -247,6 +260,8 @@ class RadarRepository:
         self,
         *,
         source_id: int | None = None,
+        category: str | None = None,
+        score_order: bool = False,
         min_score: int = 0,
         is_read: bool | None = None,
         is_starred: bool | None = None,
@@ -265,6 +280,9 @@ class RadarRepository:
             if value is not None:
                 conditions.append(f"i.{key}=?")
                 params.append(value)
+        if category is not None:
+            conditions.append("s.category = ?")
+            params.append(category)
         if since is not None:
             conditions.append("i.fetched_at >= ?")
             params.append(_utc(since))
@@ -274,12 +292,37 @@ class RadarRepository:
         where = " WHERE " + " AND ".join(conditions)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
-            total = connection.execute("SELECT COUNT(*) FROM items i" + where, params).fetchone()[0]
+            total = connection.execute("SELECT COUNT(*) FROM items i JOIN sources s ON s.id=i.source_id" + where, params).fetchone()[0]
             rows = connection.execute(
-                ITEM_SELECT + where + ITEM_ORDER + " LIMIT ? OFFSET ?",
+                ITEM_SELECT + where + (" ORDER BY i.score DESC, i.id DESC" if score_order else ITEM_ORDER) + " LIMIT ? OFFSET ?",
                 (*params, max(0, min(limit, 200)), max(0, offset)),
             ).fetchall()
             return [self._item(row) for row in rows], total
+
+    def get_item(self, item_id: int) -> ItemOut | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
+            return self._item(row) if row else None
+
+    def _update_item(self, item_id: int, fields: dict) -> ItemOut | None:
+        def update(connection):
+            connection.execute(
+                "UPDATE items SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
+                (*fields.values(), item_id),
+            )
+            row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
+            return self._item(row) if row else None
+        return self._write(update)
+
+    def update_item_analysis(self, item_id: int, deep_analysis: str) -> ItemOut | None:
+        return self._update_item(item_id, {"deep_analysis": deep_analysis})
+
+    def update_item_scoring(
+        self, item_id: int, score: int, summary: str, tags: list[str]
+    ) -> ItemOut | None:
+        return self._update_item(item_id, {
+            "score": score, "summary": summary, "tags_json": json.dumps(tags, ensure_ascii=False)
+        })
 
     def update_item_flags(
         self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None

@@ -77,6 +77,7 @@ export default function App() {
   const [items, setItems] = useState<Item[]>([])
   const [total, setTotal] = useState(0)
   const [view, setView] = useState<View>('all')
+  const [category, setCategory] = useState<string>()
   const [sourceId, setSourceId] = useState<number>()
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
   const [search, setSearch] = useState('')
@@ -139,6 +140,7 @@ export default function App() {
     const controller = new AbortController()
     const params: ItemQuery = {
       source_id: sourceId,
+      category,
       q: query || undefined,
       limit: PAGE_SIZE,
       offset: page * PAGE_SIZE,
@@ -167,7 +169,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [view, sourceId, query, page, revision, digest?.since_utc])
+  }, [view, sourceId, category, query, page, revision, digest?.since_utc])
 
   const selectedItem = useMemo(
     () => items.find((item) => item.id === selectedItemId) ?? items[0] ?? null,
@@ -236,6 +238,21 @@ export default function App() {
       setToast('复制失败，请手动复制')
     }
   }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (modalOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+      const target = event.target as HTMLElement | null
+      if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')) return
+      const index = items.findIndex((item) => item.id === selectedItem?.id)
+      if (event.key.toLowerCase() === 'j' && index < items.length - 1) handleSelectItem(items[index + 1])
+      if (event.key.toLowerCase() === 'k' && index > 0) handleSelectItem(items[index - 1])
+      if (event.key.toLowerCase() === 's' && selectedItem) { event.preventDefault(); void handleUpdateItem(selectedItem, { is_starred: !selectedItem.is_starred }) }
+      if (event.key.toLowerCase() === 'o' && selectedItem && /^https?:\/\//i.test(selectedItem.url)) window.open(selectedItem.url, '_blank', 'noopener,noreferrer')
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
 
   const activeViewName = VIEWS.find((v) => v.id === view)!.name
   const activeSource = sources.find((s) => s.id === sourceId)
@@ -380,10 +397,11 @@ export default function App() {
             type="button"
             onClick={() => {
               setSourceId(undefined)
+              setCategory(undefined)
               setPage(0)
             }}
             className={`mb-1 flex h-8 w-full items-center gap-2.5 rounded-full px-4 text-[13px] transition-colors ${
-              sourceId === undefined
+              sourceId === undefined && !category
                 ? 'bg-[#e8f0fe] font-medium text-[#1967d2]'
                 : 'text-[#444746] hover:bg-[#e9eef6]'
             }`}
@@ -393,7 +411,12 @@ export default function App() {
           </button>
 
           <div className="flex flex-col gap-0.5">
-            {sources.map((source) => {
+            {Array.from(new Set(sources.map((source) => source.category))).map((group) => (
+              <div key={group}>
+                <button type="button" onClick={() => { setCategory(group); setSourceId(undefined); setPage(0) }} className="w-full rounded-full px-4 py-2 text-left text-[12px] font-semibold text-[#5f6368] hover:bg-[#e9eef6]">
+                  {group} ? {sources.filter((source) => source.category === group).length}
+                </button>
+                {sources.filter((source) => source.category === group).map((source) => {
               const isSelected = sourceId === source.id
               const isBusy = pending.has(`source-${source.id}`)
               return (
@@ -409,6 +432,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setSourceId(source.id)
+                      setCategory(undefined)
                       setPage(0)
                     }}
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
@@ -486,7 +510,9 @@ export default function App() {
                   </div>
                 </div>
               )
-            })}
+                })}
+              </div>
+            ))}
           </div>
         </aside>
 
@@ -501,6 +527,7 @@ export default function App() {
               <span className="rounded-full bg-[#f0f4f9] px-2.5 py-0.5 text-[12px] font-medium text-[#444746]">
                 {loading ? '…' : total}
               </span>
+              {category && <span className="rounded-full bg-[#e8f0fe] px-3 py-1 text-[12px] text-[#1967d2]">{category} <button type="button" aria-label="??????" onClick={() => { setCategory(undefined); setPage(0) }}>?</button></span>}
               {activeSource && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-[12px] font-medium text-[#1967d2]">
                   {activeSource.name}
@@ -901,6 +928,13 @@ export default function App() {
                   </p>
                 </div>
 
+                <div className="mt-5 rounded-2xl bg-[#e8f0fe] p-5">
+                  <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-[#0b57d0]">
+                    <span>? AI ????</span>
+                    <button type="button" disabled={pending.has(`analysis-${selectedItem.id}`)} onClick={() => void runAction(`analysis-${selectedItem.id}`, async () => { const updated = await api.analyzeItem(selectedItem.id, !!selectedItem.deep_analysis); setItems((prev) => prev.map((it) => it.id === updated.id ? updated : it)) })} className="rounded-full bg-white px-3 py-1.5 disabled:opacity-50">{pending.has(`analysis-${selectedItem.id}`) ? '????' : selectedItem.deep_analysis ? '????' : 'AI ????'}</button>
+                  </div>
+                  {selectedItem.deep_analysis && <p className="mt-3 whitespace-pre-line text-[14px] leading-[1.8] text-[#1f1f1f]">{selectedItem.deep_analysis}</p>}
+                </div>
                 {/* Link Preview Box */}
                 {/^https?:\/\//i.test(selectedItem.url) && (
                   <a
@@ -991,6 +1025,7 @@ function SourceModal({
 }) {
   const [type, setType] = useState<SourceType>('rss')
   const [name, setName] = useState('')
+  const [category, setCategory] = useState('???')
   const [url, setUrl] = useState('')
   const [repo, setRepo] = useState('')
   const [limit, setLimit] = useState(30)
@@ -1021,6 +1056,7 @@ function SourceModal({
     try {
       await api.createSource({
         name: name.trim(),
+        category: category.trim() || '???',
         type,
         enabled,
         config:

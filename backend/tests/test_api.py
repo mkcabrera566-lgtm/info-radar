@@ -63,6 +63,7 @@ def test_health_cors_and_source_lifecycle(client):
         "last_fetched_at",
         "last_error",
         "created_at",
+        "category",
     }
     assert source["enabled"] is True
     assert source["last_error"] is source["last_fetched_at"] is None
@@ -116,6 +117,8 @@ def test_items_contract_filters_flags_and_cascade(client, repo):
         "source_id",
         "source_name",
         "source_type",
+        "source_category",
+        "deep_analysis",
         "title",
         "url",
         "summary",
@@ -431,3 +434,30 @@ def test_lifespan_scheduler_stops(repo):
     with TestClient(app):
         assert app.state.scheduler.running
     assert not app.state.scheduler.running
+
+
+def test_category_analysis_and_resummarize(client, repo, monkeypatch):
+    from app.services.scorer import ScoreResult
+
+    first = repo.create_source("One", "rss", {}, category="AI")
+    second = repo.create_source("Two", "rss", {}, category="Other")
+    repo.insert_items([
+        ItemCreate(source_id=first.id, fingerprint="a", title="A", url="https://a", raw_content="body", score=8),
+        ItemCreate(source_id=second.id, fingerprint="b", title="B", url="https://b", score=9),
+    ])
+    items = client.get("/api/items", params={"category": "AI"}).json()
+    assert items["total"] == 1
+    item_id = items["items"][0]["id"]
+    analyze = AsyncMock(side_effect=["????", "????"])
+    monkeypatch.setattr("app.api.routes.analyze_item", analyze)
+    path = f"/api/items/{item_id}/analyze"
+    assert client.post(path).json()["deep_analysis"] == "????"
+    assert client.post(path).json()["deep_analysis"] == "????"
+    assert analyze.await_count == 1
+    assert client.post(path, json={"force": True}).json()["deep_analysis"] == "????"
+    assert client.post("/api/items/99999/analyze").status_code == 404
+    score = AsyncMock(return_value=ScoreResult(score=10, summary="????", tags=["AI"]))
+    monkeypatch.setattr("app.api.routes.score_and_summarize", score)
+    assert client.post("/api/items/resummarize", json={"category": "AI"}).json() == {"updated": 1, "failed": 0}
+    assert score.await_args.args[:2] == ("A", "body")
+    assert repo.get_item(item_id).summary == "????"
