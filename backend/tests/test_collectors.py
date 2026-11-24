@@ -526,6 +526,6 @@ def test_reader_columns_migrate_old_database(tmp_path):
     repo = RadarRepository(path)
     repo.init_db(seed_defaults=False)
     repo.init_db(seed_defaults=False)
-    assert repo.get_source(1).category == "???"
+    assert repo.get_source(1).category == "未分类"
     assert repo.get_item(1).deep_analysis == ""
     assert repo.get_item(1).title == "old"

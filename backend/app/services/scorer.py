@@ -71,16 +71,31 @@ async def score_and_summarize(title: str, raw_content: str, keywords: list[str])
 
 async def analyze_item(title: str, raw_content: str, url: str) -> str:
     if not settings.llm_api_key.strip():
-        return "?????????????? LLM_API_KEY?"
+        return "尚未配置大模型 API Key，请在 .env 中设置 LLM_API_KEY 后使用 AI 深度解读。"
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
             response = await client.post(
                 f"{settings.llm_base_url.rstrip('/')}/chat/completions",
                 headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-                json={"model": settings.llm_model, "messages": [
-                    {"role": "system", "content": "???????????????????????????????????????????"},
-                    {"role": "user", "content": json.dumps({"title": title, "content": raw_content, "url": url}, ensure_ascii=False)},
-                ]},
+                json={
+                    "model": settings.llm_model,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "你是一位专业的科技与宏观情报分析师。请用简洁清晰的中文对以下文章输出结构化精读，"
+                                "严格分为三部分：【核心结论】、【关键要点】（2~3条）、【为什么值得关注】。不要输出免责声明或多余客套。"
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": json.dumps(
+                                {"title": title, "content": raw_content, "url": url},
+                                ensure_ascii=False,
+                            ),
+                        },
+                    ],
+                },
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
@@ -89,4 +104,4 @@ async def analyze_item(title: str, raw_content: str, url: str) -> str:
             return content.strip()
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         logger.warning("LLM analysis failed")
-        return "??????????AI ?????????????"
+        return "模型暂时繁忙或调用超时，AI 深度解读生成失败，请稍后点击「重新解读」重试。"

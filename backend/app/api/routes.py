@@ -26,7 +26,7 @@ class SourceCreate(BaseModel):
     type: SourceType
     config: dict
     enabled: bool = True
-    category: str = "???"
+    category: str = "未分类"
 
 
 class PatchModel(BaseModel):

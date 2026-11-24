@@ -413,8 +413,23 @@ export default function App() {
           <div className="flex flex-col gap-0.5">
             {Array.from(new Set(sources.map((source) => source.category))).map((group) => (
               <div key={group}>
-                <button type="button" onClick={() => { setCategory(group); setSourceId(undefined); setPage(0) }} className="w-full rounded-full px-4 py-2 text-left text-[12px] font-semibold text-[#5f6368] hover:bg-[#e9eef6]">
-                  {group} ? {sources.filter((source) => source.category === group).length}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategory(group)
+                    setSourceId(undefined)
+                    setPage(0)
+                  }}
+                  className={`mt-2 mb-0.5 flex w-full items-center justify-between rounded-full px-4 py-1.5 text-left text-[12px] font-semibold transition-colors ${
+                    category === group
+                      ? 'bg-[#e8f0fe] text-[#1967d2]'
+                      : 'text-[#5f6368] hover:bg-[#e9eef6]'
+                  }`}
+                >
+                  <span className="truncate">{group}</span>
+                  <span className="rounded-full bg-[#f0f4f9] px-1.5 py-0.5 text-[10.5px] font-medium text-[#5f6368]">
+                    {sources.filter((source) => source.category === group).length}
+                  </span>
                 </button>
                 {sources.filter((source) => source.category === group).map((source) => {
               const isSelected = sourceId === source.id
@@ -527,7 +542,22 @@ export default function App() {
               <span className="rounded-full bg-[#f0f4f9] px-2.5 py-0.5 text-[12px] font-medium text-[#444746]">
                 {loading ? '…' : total}
               </span>
-              {category && <span className="rounded-full bg-[#e8f0fe] px-3 py-1 text-[12px] text-[#1967d2]">{category} <button type="button" aria-label="??????" onClick={() => { setCategory(undefined); setPage(0) }}>?</button></span>}
+              {category && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-[12px] font-medium text-[#1967d2]">
+                  {category}
+                  <button
+                    type="button"
+                    aria-label="清除领域筛选"
+                    onClick={() => {
+                      setCategory(undefined)
+                      setPage(0)
+                    }}
+                    className="rounded-full p-0.5 hover:bg-[#d2e3fc]"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
               {activeSource && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-[12px] font-medium text-[#1967d2]">
                   {activeSource.name}
@@ -545,9 +575,36 @@ export default function App() {
                 </span>
               )}
             </div>
-            <span className="shrink-0 text-[12px] text-[#5f6368]">
-              按相关性排序
-            </span>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <button
+                type="button"
+                disabled={pending.has('resummarize')}
+                onClick={() =>
+                  void runAction('resummarize', async () => {
+                    const res = await api.resummarize({
+                      limit: 15,
+                      min_score: 7,
+                      category,
+                    })
+                    setToast(
+                      `中文摘要刷新完成 · 更新 ${res.updated} 条${res.failed ? `，${res.failed} 条跳过` : ''}`,
+                    )
+                    refresh()
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#f0f4f9] px-3 py-1 text-[12px] font-medium text-[#0b57d0] transition-colors hover:bg-[#d3e3fd] disabled:opacity-50"
+              >
+                {pending.has('resummarize') ? (
+                  <LoaderCircle size={13} className="spin" />
+                ) : (
+                  <Sparkles size={13} />
+                )}
+                <span>{pending.has('resummarize') ? '刷新中…' : '刷新中文摘要'}</span>
+              </button>
+              <span className="hidden text-[12px] text-[#5f6368] sm:inline">
+                按相关性排序
+              </span>
+            </div>
           </div>
 
           {/* Meta Error Alert */}
@@ -928,12 +985,49 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="mt-5 rounded-2xl bg-[#e8f0fe] p-5">
+                <div className="mt-5 rounded-2xl bg-[#e8f0fe]/75 p-5">
                   <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-[#0b57d0]">
-                    <span>? AI ????</span>
-                    <button type="button" disabled={pending.has(`analysis-${selectedItem.id}`)} onClick={() => void runAction(`analysis-${selectedItem.id}`, async () => { const updated = await api.analyzeItem(selectedItem.id, !!selectedItem.deep_analysis); setItems((prev) => prev.map((it) => it.id === updated.id ? updated : it)) })} className="rounded-full bg-white px-3 py-1.5 disabled:opacity-50">{pending.has(`analysis-${selectedItem.id}`) ? '????' : selectedItem.deep_analysis ? '????' : 'AI ????'}</button>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles size={15} />
+                      <span>AI 深度解读</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={pending.has(`analysis-${selectedItem.id}`)}
+                      onClick={() =>
+                        void runAction(`analysis-${selectedItem.id}`, async () => {
+                          const updated = await api.analyzeItem(
+                            selectedItem.id,
+                            !!selectedItem.deep_analysis,
+                          )
+                          setItems((prev) =>
+                            prev.map((it) => (it.id === updated.id ? updated : it)),
+                          )
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0b57d0] shadow-xs transition-colors hover:bg-[#f8fafd] disabled:opacity-50"
+                    >
+                      {pending.has(`analysis-${selectedItem.id}`) && (
+                        <LoaderCircle size={13} className="spin" />
+                      )}
+                      <span>
+                        {pending.has(`analysis-${selectedItem.id}`)
+                          ? '解读中…'
+                          : selectedItem.deep_analysis
+                            ? '重新解读'
+                            : 'AI 深度解读'}
+                      </span>
+                    </button>
                   </div>
-                  {selectedItem.deep_analysis && <p className="mt-3 whitespace-pre-line text-[14px] leading-[1.8] text-[#1f1f1f]">{selectedItem.deep_analysis}</p>}
+                  {selectedItem.deep_analysis ? (
+                    <p className="mt-3 whitespace-pre-line text-[14px] leading-[1.8] text-[#1f1f1f]">
+                      {selectedItem.deep_analysis}
+                    </p>
+                  ) : (
+                    <p className="mt-2.5 text-[13px] text-[#444746]">
+                      点击右上角「AI 深度解读」，立即生成核心结论、关键要点与关注理由。
+                    </p>
+                  )}
                 </div>
                 {/* Link Preview Box */}
                 {/^https?:\/\//i.test(selectedItem.url) && (
@@ -1025,7 +1119,7 @@ function SourceModal({
 }) {
   const [type, setType] = useState<SourceType>('rss')
   const [name, setName] = useState('')
-  const [category, setCategory] = useState('???')
+  const [category, setCategory] = useState('未分类')
   const [url, setUrl] = useState('')
   const [repo, setRepo] = useState('')
   const [limit, setLimit] = useState(30)
@@ -1056,7 +1150,7 @@ function SourceModal({
     try {
       await api.createSource({
         name: name.trim(),
-        category: category.trim() || '???',
+        category: category.trim() || '未分类',
         type,
         enabled,
         config:
@@ -1117,6 +1211,24 @@ function SourceModal({
               placeholder="例如：阮一峰科技周刊"
               className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
             />
+          </label>
+
+          <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">
+            所属领域
+            <input
+              list="category-presets"
+              maxLength={40}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="例如：政治经济 / AI 论文/博客 / GitHub 热门"
+              className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
+            />
+            <datalist id="category-presets">
+              <option value="政治经济" />
+              <option value="AI 论文/博客" />
+              <option value="GitHub 热门" />
+              <option value="未分类" />
+            </datalist>
           </label>
 
           <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">

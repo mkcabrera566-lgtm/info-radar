@@ -35,7 +35,7 @@ class SourceOut(BaseModel):
     last_fetched_at: str | None
     last_error: str | None
     created_at: str
-    category: str = "???"
+    category: str = "未分类"
 
 
 class ItemOut(BaseModel):
@@ -43,7 +43,7 @@ class ItemOut(BaseModel):
     source_id: int
     source_name: str
     source_type: SourceType
-    source_category: str = "???"
+    source_category: str = "未分类"
     deep_analysis: str = ""
     raw_content: str = Field(default="", exclude=True)
     title: str

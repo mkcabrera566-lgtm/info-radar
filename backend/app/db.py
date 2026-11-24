@@ -84,7 +84,7 @@ class RadarRepository:
                 last_fetched_at TEXT,
                 last_error TEXT,
                 created_at TEXT NOT NULL,
-                category TEXT NOT NULL DEFAULT '???')"""
+                category TEXT NOT NULL DEFAULT '未分类')"""
             connection.execute(source_schema)
             existing_schema = connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='sources'"
@@ -121,7 +121,7 @@ class RadarRepository:
                 is_starred INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source_id, fingerprint))""")
             for table, column, definition in (
-                ("sources", "category", "TEXT NOT NULL DEFAULT '???'"),
+                ("sources", "category", "TEXT NOT NULL DEFAULT '未分类'"),
                 ("items", "deep_analysis", "TEXT NOT NULL DEFAULT ''"),
             ):
                 columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
@@ -161,7 +161,7 @@ class RadarRepository:
 
     def create_source(
         self, name: str, source_type: SourceType, config: dict, enabled: bool = True,
-        category: str = "???"
+        category: str = "未分类"
     ) -> SourceOut:
         config_json = json.dumps(config, ensure_ascii=False)
 
