@@ -1,0 +1,53 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+SourceType = Literal["rss", "github_releases", "hackernews"]
+
+
+class CollectedItem(BaseModel):
+    fingerprint: str
+    title: str
+    url: str
+    raw_content: str = ""
+    published_at: str | None = None
+
+
+class ItemCreate(BaseModel):
+    source_id: int
+    fingerprint: str
+    title: str
+    url: str
+    raw_content: str = ""
+    summary: str = ""
+    score: int = Field(default=5, ge=1, le=10)
+    tags: list[str] = Field(default_factory=list)
+    published_at: str | None = None
+    fetched_at: str | None = None
+
+
+class SourceOut(BaseModel):
+    id: int
+    name: str
+    type: SourceType
+    config: dict
+    enabled: bool
+    last_fetched_at: str | None
+    last_error: str | None
+    created_at: str
+
+
+class ItemOut(BaseModel):
+    id: int
+    source_id: int
+    source_name: str
+    source_type: SourceType
+    title: str
+    url: str
+    summary: str
+    score: int = Field(ge=1, le=10)
+    tags: list[str]
+    published_at: str | None
+    fetched_at: str
+    is_read: bool
+    is_starred: bool

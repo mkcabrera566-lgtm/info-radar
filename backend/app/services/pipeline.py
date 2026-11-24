@@ -1,0 +1,95 @@
+"""Single-process fetch pipeline with bounded network work and short DB calls."""
+
+import asyncio
+import logging
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.collectors.registry import get_collector
+from app.config import settings
+from app.db import RadarRepository
+from app.models import CollectedItem, ItemCreate, SourceOut
+from app.services.scorer import score_and_summarize
+
+SOURCE_TIMEOUT = 30.0
+BATCH_TIMEOUT = 90.0
+_fetch_lock = asyncio.Lock()
+logger = logging.getLogger(__name__)
+
+
+class FetchError(BaseModel):
+    source_id: int
+    error: str
+
+
+class FetchRunResult(BaseModel):
+    status: Literal["completed", "already_running"] = "completed"
+    sources_processed: int = 0
+    new_items: int = 0
+    errors: list[FetchError] = Field(default_factory=list)
+
+
+async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> FetchRunResult:
+    # There is no await between the check and acquire on this single event loop.
+    if _fetch_lock.locked():
+        return FetchRunResult(status="already_running")
+    async with _fetch_lock:
+        result = FetchRunResult()
+        sources = repo.list_sources(enabled_only=True)
+        if source_id is not None:
+            sources = [source for source in sources if source.id == source_id]
+        keywords = [word.strip() for word in settings.interest_keywords.split(",") if word.strip()]
+        scoring_slots = asyncio.Semaphore(3)
+        pending = {source.id: source for source in sources}
+
+        async def prepare(source: SourceOut, item: CollectedItem, fetched_at: str) -> ItemCreate:
+            async with scoring_slots:
+                score = await score_and_summarize(item.title, item.raw_content, keywords)
+            return ItemCreate(
+                source_id=source.id,
+                **item.model_dump(),
+                **score.model_dump(),
+                fetched_at=fetched_at,
+            )
+
+        def record_error(source: SourceOut, message: str) -> None:
+            result.errors.append(FetchError(source_id=source.id, error=message))
+            repo.update_source_fetch_status(source.id, datetime.now(UTC).isoformat(), message)
+
+        async def process(source: SourceOut) -> None:
+            try:
+                collector = get_collector(source.type)
+                items = await asyncio.wait_for(collector.fetch(source.config), SOURCE_TIMEOUT)
+                fetched_at = datetime.now(UTC).isoformat()
+                # TaskGroup also drains sibling scoring tasks when one fails or is cancelled.
+                async with asyncio.TaskGroup() as group:
+                    tasks = [group.create_task(prepare(source, item, fetched_at)) for item in items]
+                prepared = [task.result() for task in tasks]
+                result.new_items += repo.insert_items(prepared)
+                repo.update_source_fetch_status(source.id, fetched_at)
+            except TimeoutError:
+                record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
+            except Exception as error:
+                logger.exception("Fetch failed for source %s", source.id)
+                record_error(source, str(error) or type(error).__name__)
+            else:
+                pending.pop(source.id, None)
+                result.sources_processed += 1
+                return
+            pending.pop(source.id, None)
+            result.sources_processed += 1
+
+        async def batch() -> None:
+            async with asyncio.TaskGroup() as group:
+                for source in sources:
+                    group.create_task(process(source))
+
+        try:
+            await asyncio.wait_for(batch(), BATCH_TIMEOUT)
+        except TimeoutError:
+            for source in pending.values():
+                record_error(source, f"Batch timeout ({BATCH_TIMEOUT:g}s)")
+                result.sources_processed += 1
+        return result

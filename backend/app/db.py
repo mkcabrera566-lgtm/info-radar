@@ -1,0 +1,300 @@
+"""SQLite persistence; connections and transactions never escape repository calls."""
+
+import json
+import sqlite3
+import time
+from collections.abc import Callable
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TypeVar
+
+from app.models import ItemCreate, ItemOut, SourceOut, SourceType
+
+T = TypeVar("T")
+ITEM_SELECT = """SELECT i.*, s.name AS source_name, s.type AS source_type
+                 FROM items i JOIN sources s ON s.id = i.source_id"""
+ITEM_ORDER = " ORDER BY i.score DESC, COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC"
+
+
+def _utc(value: str | None = None) -> str:
+    parsed = datetime.fromisoformat(value) if value else datetime.now(UTC)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+class RadarRepository:
+    def __init__(self, db_path: str | Path):
+        self.db_path = Path(db_path)
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(str(self.db_path), timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA foreign_keys=ON")
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
+    def _write(self, operation: Callable[[sqlite3.Connection], T]) -> T:
+        delays = (0.1, 0.3, 0.6)
+        for attempt in range(4):
+            try:
+                with closing(self._connect()) as connection, connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    return operation(connection)
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error).lower() or attempt == 3:
+                    raise
+                time.sleep(delays[attempt])
+        raise AssertionError("unreachable")
+
+    @staticmethod
+    def _source(row: sqlite3.Row) -> SourceOut:
+        data = dict(row)
+        data["config"] = json.loads(data.pop("config_json"))
+        return SourceOut(**data)
+
+    @staticmethod
+    def _item(row: sqlite3.Row) -> ItemOut:
+        data = dict(row)
+        data["tags"] = json.loads(data.pop("tags_json"))
+        return ItemOut(**data)
+
+    def init_db(self, seed_defaults: bool = True) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        def initialize(connection):
+            connection.execute("""CREATE TABLE IF NOT EXISTS sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL CHECK(type IN ('rss', 'github_releases', 'hackernews')),
+                config_json TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_fetched_at TEXT,
+                last_error TEXT,
+                created_at TEXT NOT NULL)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                fingerprint TEXT NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL,
+                raw_content TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                score INTEGER NOT NULL DEFAULT 5 CHECK(score BETWEEN 1 AND 10),
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                published_at TEXT,
+                fetched_at TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(source_id, fingerprint))""")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_items_fetched ON items(fetched_at)")
+            if seed_defaults and not connection.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
+                for name, kind, config in [
+                    ("Hacker News Top", "hackernews", {"limit": 30}),
+                    (
+                        "Python Insider",
+                        "rss",
+                        {"url": "https://blog.python.org/feeds/posts/default"},
+                    ),
+                    ("FastAPI Releases", "github_releases", {"repo": "fastapi/fastapi"}),
+                ]:
+                    connection.execute(
+                        "INSERT INTO sources(name,type,config_json,created_at) VALUES (?,?,?,?)",
+                        (name, kind, json.dumps(config), _utc()),
+                    )
+
+        self._write(initialize)
+
+    def list_sources(self, enabled_only: bool = False) -> list[SourceOut]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT * FROM sources"
+                + (" WHERE enabled=1" if enabled_only else "")
+                + " ORDER BY id"
+            ).fetchall()
+            return [self._source(row) for row in rows]
+
+    def get_source(self, source_id: int) -> SourceOut | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT * FROM sources WHERE id=?", (source_id,)).fetchone()
+            return self._source(row) if row else None
+
+    def create_source(
+        self, name: str, source_type: SourceType, config: dict, enabled: bool = True
+    ) -> SourceOut:
+        config_json = json.dumps(config, ensure_ascii=False)
+
+        def create(connection):
+            cursor = connection.execute(
+                "INSERT INTO sources(name,type,config_json,enabled,created_at) VALUES (?,?,?,?,?)",
+                (name, source_type, config_json, enabled, _utc()),
+            )
+            return self._source(
+                connection.execute(
+                    "SELECT * FROM sources WHERE id=?", (cursor.lastrowid,)
+                ).fetchone()
+            )
+
+        return self._write(create)
+
+    def update_source(
+        self,
+        source_id: int,
+        name: str | None = None,
+        config: dict | None = None,
+        enabled: bool | None = None,
+    ) -> SourceOut | None:
+        fields = {
+            "name": name,
+            "config_json": json.dumps(config, ensure_ascii=False) if config is not None else None,
+            "enabled": enabled,
+        }
+        fields = {key: value for key, value in fields.items() if value is not None}
+
+        def update(connection):
+            if fields:
+                connection.execute(
+                    "UPDATE sources SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
+                    (*fields.values(), source_id),
+                )
+            row = connection.execute("SELECT * FROM sources WHERE id=?", (source_id,)).fetchone()
+            return self._source(row) if row else None
+
+        return self._write(update)
+
+    def delete_source(self, source_id: int) -> bool:
+        return self._write(
+            lambda connection: (
+                connection.execute("DELETE FROM sources WHERE id=?", (source_id,)).rowcount > 0
+            )
+        )
+
+    def update_source_fetch_status(
+        self, source_id: int, fetched_at: str, error: str | None = None
+    ) -> None:
+        fetched_at = _utc(fetched_at)
+        self._write(
+            lambda connection: connection.execute(
+                "UPDATE sources SET last_fetched_at=?,last_error=? WHERE id=?",
+                (fetched_at, error, source_id),
+            )
+        )
+
+    def insert_items(self, items: list[ItemCreate]) -> int:
+        if not items:
+            return 0
+        # Prepare serialization before taking the write lock.
+        rows = [
+            (
+                item.source_id,
+                item.fingerprint,
+                item.title,
+                item.url,
+                item.raw_content,
+                item.summary,
+                item.score,
+                json.dumps(item.tags, ensure_ascii=False),
+                _utc(item.published_at) if item.published_at else None,
+                _utc(item.fetched_at),
+            )
+            for item in items
+        ]
+
+        def insert(connection):
+            before = connection.total_changes
+            connection.executemany(
+                """INSERT INTO items
+                (source_id,fingerprint,title,url,raw_content,summary,score,tags_json,
+                 published_at,fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_id,fingerprint) DO NOTHING""",
+                rows,
+            )
+            return connection.total_changes - before
+
+        return self._write(insert)
+
+    def list_items(
+        self,
+        *,
+        source_id: int | None = None,
+        min_score: int = 0,
+        is_read: bool | None = None,
+        is_starred: bool | None = None,
+        since: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ItemOut], int]:
+        conditions = ["i.score >= ?"]
+        params = [min_score]
+        for key, value in (
+            ("source_id", source_id),
+            ("is_read", is_read),
+            ("is_starred", is_starred),
+        ):
+            if value is not None:
+                conditions.append(f"i.{key}=?")
+                params.append(value)
+        if since is not None:
+            conditions.append("i.fetched_at >= ?")
+            params.append(_utc(since))
+        if q:
+            conditions.append("(i.title LIKE ? OR i.summary LIKE ?)")
+            params.extend([f"%{q}%", f"%{q}%"])
+        where = " WHERE " + " AND ".join(conditions)
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN")
+            total = connection.execute("SELECT COUNT(*) FROM items i" + where, params).fetchone()[0]
+            rows = connection.execute(
+                ITEM_SELECT + where + ITEM_ORDER + " LIMIT ? OFFSET ?",
+                (*params, max(0, min(limit, 200)), max(0, offset)),
+            ).fetchall()
+            return [self._item(row) for row in rows], total
+
+    def update_item_flags(
+        self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None
+    ) -> ItemOut | None:
+        fields = {
+            key: value
+            for key, value in (("is_read", is_read), ("is_starred", is_starred))
+            if value is not None
+        }
+
+        def update(connection):
+            if fields:
+                connection.execute(
+                    "UPDATE items SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
+                    (*fields.values(), item_id),
+                )
+            row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
+            return self._item(row) if row else None
+
+        return self._write(update)
+
+    def get_today_digest(
+        self, since_utc: str, date_str: str, min_score: int = 7, top_limit: int = 20
+    ) -> dict:
+        since = _utc(since_utc)
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN")
+            total, high = connection.execute(
+                "SELECT COUNT(*), COALESCE(SUM(score>=?),0) FROM items WHERE fetched_at>=?",
+                (min_score, since),
+            ).fetchone()
+            rows = connection.execute(
+                ITEM_SELECT + " WHERE i.fetched_at>=? AND i.score>=?" + ITEM_ORDER + " LIMIT ?",
+                (since, min_score, max(0, min(top_limit, 20))),
+            ).fetchall()
+            return {
+                "date": date_str,
+                "since_utc": since_utc,
+                "total_today": total,
+                "high_score_count": high,
+                "top_items": [self._item(row) for row in rows],
+            }
