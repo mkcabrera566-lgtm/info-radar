@@ -15,6 +15,8 @@ from app.services.scorer import score_and_summarize
 
 SOURCE_TIMEOUT = 30.0
 BATCH_TIMEOUT = 90.0
+SOURCE_CONCURRENCY = 5
+SCORE_CHUNK_SIZE = 5
 _fetch_lock = asyncio.Lock()
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
         if source_id is not None:
             sources = [source for source in sources if source.id == source_id]
         keywords = [word.strip() for word in settings.interest_keywords.split(",") if word.strip()]
+        source_slots = asyncio.Semaphore(SOURCE_CONCURRENCY)
         scoring_slots = asyncio.Semaphore(3)
         pending = {source.id: source for source in sources}
 
@@ -60,15 +63,27 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
 
         async def process(source: SourceOut) -> None:
             try:
-                collector = get_collector(source.type)
-                items = await asyncio.wait_for(collector.fetch(source.config), SOURCE_TIMEOUT)
-                fetched_at = datetime.now(UTC).isoformat()
-                # TaskGroup also drains sibling scoring tasks when one fails or is cancelled.
-                async with asyncio.TaskGroup() as group:
-                    tasks = [group.create_task(prepare(source, item, fetched_at)) for item in items]
-                prepared = [task.result() for task in tasks]
-                result.new_items += repo.insert_items(prepared)
-                repo.update_source_fetch_status(source.id, fetched_at)
+                async with source_slots:
+                    collector = get_collector(source.type)
+                    items = await asyncio.wait_for(collector.fetch(source.config), SOURCE_TIMEOUT)
+                    fetched_at = datetime.now(UTC).isoformat()
+                    unique_items = {}
+                    for item in items:
+                        unique_items.setdefault(item.fingerprint, item)
+                    existing = repo.get_existing_fingerprints(source.id, list(unique_items))
+                    fresh_items = [
+                        item for fingerprint, item in unique_items.items()
+                        if fingerprint not in existing
+                    ]
+                    for start in range(0, len(fresh_items), SCORE_CHUNK_SIZE):
+                        # Drain sibling tasks on failure; persist each completed chunk immediately.
+                        async with asyncio.TaskGroup() as group:
+                            tasks = [
+                                group.create_task(prepare(source, item, fetched_at))
+                                for item in fresh_items[start:start + SCORE_CHUNK_SIZE]
+                            ]
+                        result.new_items += repo.insert_items([task.result() for task in tasks])
+                    repo.update_source_fetch_status(source.id, fetched_at)
             except TimeoutError:
                 record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
             except Exception as error:

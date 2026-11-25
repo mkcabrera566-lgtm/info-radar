@@ -15,6 +15,11 @@ from app.models import CollectedItem, ItemCreate
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    from app.services.extractor import ExtractionError
+
+    monkeypatch.setattr("app.api.routes.extract_article_content", AsyncMock(
+        side_effect=ExtractionError("离线测试：正文不可用"),
+    ))
     monkeypatch.setattr(settings, "llm_api_key", "")
     monkeypatch.setattr(settings, "interest_keywords", "Python,AI")
 
@@ -113,12 +118,15 @@ def test_items_contract_filters_flags_and_cascade(client, repo):
     ]
     item = response["items"][0]
     assert set(item) == {
+        "is_dismissed",
+        "muted_by",
         "id",
         "source_id",
         "source_name",
         "source_type",
         "source_category",
         "deep_analysis",
+        "full_content",
         "title",
         "url",
         "summary",
@@ -204,6 +212,140 @@ def install_collector(monkeypatch, fetch):
 
     collector = type("Collector", (), {"fetch": staticmethod(fetch)})()
     monkeypatch.setattr(pipeline, "get_collector", lambda kind: collector)
+
+
+async def test_fetch_scores_only_new_fingerprints(repo, monkeypatch):
+    from app.services import pipeline
+    from app.services.scorer import ScoreResult
+
+    source = repo.create_source("重复测试", "rss", {})
+
+    async def fetch(config):
+        return [
+            CollectedItem(fingerprint="same", title="首次标题", url=""),
+            CollectedItem(fingerprint="same", title="重复标题", url=""),
+        ]
+
+    install_collector(monkeypatch, fetch)
+    score = AsyncMock(return_value=ScoreResult(score=7, summary="中文摘要", tags=[]))
+    monkeypatch.setattr(pipeline, "score_and_summarize", score)
+    first = await pipeline.run_fetch(repo)
+    second = await pipeline.run_fetch(repo)
+    assert first.new_items == 1 and second.new_items == 0
+    assert first.errors == second.errors == []
+    score.assert_awaited_once_with("首次标题", "", ["Python", "AI"])
+    assert repo.get_source(source.id).last_fetched_at
+    assert repo.get_source(source.id).last_error is None
+
+
+@pytest.mark.parametrize("failure", ["timeout", "exception"])
+async def test_fetch_keeps_completed_chunk_on_later_failure(repo, monkeypatch, failure):
+    from app.services import pipeline
+    from app.services.scorer import ScoreResult
+
+    source = repo.create_source("批次测试", "rss", {})
+    scoring = ScoreResult(score=7, summary="已完成", tags=[])
+
+    async def fetch(config):
+        return [CollectedItem(fingerprint=str(i), title=str(i), url="") for i in range(7)]
+
+    async def score(title, *args):
+        if int(title) >= 5:
+            # The first chunk must already be committed before scoring continues.
+            assert repo.list_items()[1] == 5
+            if failure == "exception":
+                raise RuntimeError("第二批失败")
+            await asyncio.Event().wait()
+        return scoring
+
+    install_collector(monkeypatch, fetch)
+    monkeypatch.setattr(pipeline, "score_and_summarize", score)
+    monkeypatch.setattr(pipeline, "BATCH_TIMEOUT", 0.2)
+    result = await pipeline.run_fetch(repo)
+    assert result.new_items == 5 and result.sources_processed == 1
+    assert len(result.errors) == 1
+    assert repo.list_items()[1] == 5
+    assert repo.get_source(source.id).last_error
+    assert not pipeline._fetch_lock.locked()
+    retry_score = AsyncMock(return_value=scoring)
+    monkeypatch.setattr(pipeline, "score_and_summarize", retry_score)
+    retry = await pipeline.run_fetch(repo)
+    assert retry.new_items == 2 and retry.errors == []
+    assert retry_score.await_count == 2
+
+
+async def test_fetch_bounds_source_concurrency(repo, monkeypatch):
+    from app.services import pipeline
+
+    for i in range(12):
+        repo.create_source(str(i), "rss", {})
+    active = peak = 0
+
+    async def fetch(config):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.001)
+        active -= 1
+        return []
+
+    install_collector(monkeypatch, fetch)
+    result = await pipeline.run_fetch(repo)
+    assert result.sources_processed == 12 and result.errors == []
+    assert peak == pipeline.SOURCE_CONCURRENCY == 5
+
+
+@pytest.mark.parametrize("failure", ["no-key", "timeout", "empty", "malformed", "http-error"])
+def test_analysis_failure_never_caches_and_can_recover(client, repo, monkeypatch, failure):
+    source = repo.create_source("解读测试", "rss", {})
+    repo.insert_items([ItemCreate(source_id=source.id, fingerprint="a", title="中文标题", url="")])
+    item = repo.list_items()[0][0]
+    path = f"/api/items/{item.id}/analyze"
+    if failure != "no-key":
+        monkeypatch.setattr(settings, "llm_api_key", "fake-key")
+    request = httpx.Request("POST", "https://llm.test/chat/completions")
+    responses = {
+        "empty": {"choices": [{"message": {"content": "  "}}]},
+        "malformed": {"choices": None},
+    }
+    post = AsyncMock(return_value=httpx.Response(
+        500 if failure == "http-error" else 200,
+        json=responses.get(failure, {}), request=request,
+    ))
+    if failure == "timeout":
+        post.side_effect = httpx.ReadTimeout("offline timeout")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    response = client.post(path)
+    assert response.status_code == 503
+    assert response.json()["detail"].startswith(
+        "尚未配置大模型 API Key" if failure == "no-key" else "模型暂时繁忙或调用超时"
+    )
+    assert repo.get_item(item.id).deep_analysis == ""
+    if failure == "no-key":
+        post.assert_not_awaited()
+    monkeypatch.setattr(settings, "llm_api_key", "fake-key")
+    post.side_effect = None
+    post.return_value = httpx.Response(
+        200, json={"choices": [{"message": {"content": "  核心结论：成功解读  "}}]}, request=request,
+    )
+    assert client.post(path).json()["deep_analysis"] == "核心结论：成功解读"
+    assert repo.get_item(item.id).deep_analysis == "核心结论：成功解读"
+    count = post.await_count
+    assert client.post(path).status_code == 200
+    assert post.await_count == count
+
+
+@pytest.mark.parametrize("prefix", ["尚未配置大模型 API Key", "模型暂时繁忙或调用超时"])
+def test_analysis_bypasses_legacy_failure_cache(client, repo, monkeypatch, prefix):
+    source = repo.create_source("历史缓存", "rss", {})
+    repo.insert_items([ItemCreate(source_id=source.id, fingerprint="a", title="中文", url="")])
+    item = repo.list_items()[0][0]
+    repo.update_item_analysis(item.id, prefix + "，历史失败提示。")
+    analyze = AsyncMock(return_value="真实解读")
+    monkeypatch.setattr("app.api.routes.analyze_item", analyze)
+    assert client.post(f"/api/items/{item.id}/analyze").json()["deep_analysis"] == "真实解读"
+    analyze.assert_awaited_once()
+    assert repo.get_item(item.id).deep_analysis == "真实解读"
 
 
 def test_fetch_api_isolation_dedup_and_selection(client, repo, monkeypatch):
@@ -414,6 +556,183 @@ async def test_llm_json_and_fallback(monkeypatch, content, status):
 HTTP_SEND = httpx.AsyncClient.send
 
 
+@pytest.fixture
+def extraction_http(monkeypatch):
+    from app.services import extractor
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(extractor.socket, "getaddrinfo", lambda *a, **kw: [
+        (2, 1, 6, "", ("93.184.216.34", 443)),
+    ])
+    monkeypatch.setattr("app.api.routes.extract_article_content", extractor.extract_article_content)
+
+    def install(handler):
+        def make_client(**kwargs):
+            assert kwargs["timeout"] == 15.0
+            assert kwargs["follow_redirects"] and kwargs["max_redirects"] == 5
+            client = original(**kwargs, transport=httpx.MockTransport(handler))
+            client.send = HTTP_SEND.__get__(client)
+            return client
+        monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    return install
+
+
+@pytest.mark.parametrize("container", ["article", "main", 'div role="main"',
+                                           'div class="post-content"'])
+def test_readable_text_semantics(container):
+    from app.services.extractor import extract_readable_text
+
+    text = "有效正文包含完整技术细节。" * 30
+    tag = container.split()[0]
+    html = (f"<p>其他内容</p><{container}><h1>标题</h1><p>{text}</p>"
+            f"<ul><li>列表要点</li></ul><blockquote>引用</blockquote><pre>a\nb</pre></{tag}>")
+    for noise in ["script", "style", "noscript", "svg", "iframe", "nav", "footer", "header", "aside", "form", "button", "dialog", "template"]:
+        html += f"<{noise}><p>噪声内容</p></{noise}>"
+    result = extract_readable_text(html)
+    assert text in result and "其他内容" not in result and "噪声内容" not in result
+    assert "• 列表要点" in result and "> 引用" in result and "a\nb" in result
+    assert len(extract_readable_text(html, max_chars=50)) == 50
+    assert extract_readable_text("<main>短文</main><p>回退内容 &amp; 数据</p>") == "短文\n\n回退内容 & 数据"
+    assert extract_readable_text("<div class id role><p>属性为空也可阅读</p></div>") == "属性为空也可阅读"
+
+
+def test_extract_cache_force_and_missing(client, repo, copilot_item, extraction_http):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        # A writer can acquire a transaction while the fetch is in progress.
+        with sqlite3.connect(repo.db_path, timeout=0) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+        return httpx.Response(200, text="完整正文技术细节。" * len(calls) * 30,
+                              headers={"Content-Type": "text/plain; charset=utf-8"})
+
+    extraction_http(handler)
+    path = f"/api/items/{copilot_item.id}/extract"
+    first = client.post(path)
+    assert first.status_code == 200 and first.json()["full_content"]
+    assert client.post(path).json() == first.json() and len(calls) == 1
+    second = client.post(path, json={"force": True})
+    assert len(calls) == 2 and second.json()["full_content"] != first.json()["full_content"]
+    assert repo.get_item(copilot_item.id).full_content == second.json()["full_content"]
+    assert client.post("/api/items/999999/extract").status_code == 404
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "https:///missing", "http://localhost",
+    "http://host.local", "http://127.0.0.1", "http://[::1]", "http://10.2.3.4",
+    "http://172.16.0.1", "http://192.168.1.1", "http://169.254.169.254", "http://0.0.0.0"])
+def test_extract_unsafe_url(client, repo, copilot_item, extraction_http, url):
+    extraction_http(lambda request: pytest.fail("Unsafe request escaped validation"))
+    with repo._connect() as connection:
+        connection.execute("UPDATE items SET url=? WHERE id=?", (url, copilot_item.id))
+    response = client.post(f"/api/items/{copilot_item.id}/extract")
+    assert response.status_code == 422
+    assert repo.get_item(copilot_item.id).full_content == ""
+
+
+@pytest.mark.parametrize("failure", ["type", "http", "empty", "timeout", "redirect", "dns"])
+def test_extract_failures_preserve_cache(client, repo, copilot_item, extraction_http,
+                                         monkeypatch, failure):
+    from app.services import extractor
+
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        if failure == "timeout":
+            raise httpx.ReadTimeout("slow")
+        if failure == "redirect":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
+        return httpx.Response(503 if failure == "http" else 200,
+                              headers={"content-type": "image/png" if failure == "type" else "text/html"},
+                              text="<script>hidden</script>")
+
+    extraction_http(handler)
+    if failure == "dns":
+        monkeypatch.setattr(extractor.socket, "getaddrinfo", lambda *a, **kw: [
+            (2, 1, 6, "", ("192.168.1.1", 80)),
+        ])
+    repo.update_item_full_content(copilot_item.id, "原有缓存")
+    response = client.post(f"/api/items/{copilot_item.id}/extract", json={"force": True})
+    assert response.status_code == (422 if failure in {"redirect", "dns"} else 502)
+    assert isinstance(response.json()["detail"], str)
+    assert repo.get_item(copilot_item.id).full_content == "原有缓存"
+    assert len(calls) == (0 if failure == "dns" else 1)
+
+
+async def test_extract_size_limit_and_html(extraction_http):
+    from app.services.extractor import ExtractionError, extract_article_content
+
+    extraction_http(lambda request: httpx.Response(200, text="<main>" + "正文内容" * 100 + "</main>",
+                                                 headers={"content-type": "application/xhtml+xml"}))
+    assert len(await extract_article_content("https://example.test", max_chars=100)) == 100
+    with pytest.raises(ExtractionError, match="大小限制"):
+        await extract_article_content("https://example.test", max_bytes=100)
+
+
+@pytest.mark.parametrize("scope", ["analyze", "copilot"])
+@pytest.mark.parametrize("success", [True, False])
+def test_ai_auto_extract_and_fallback(client, repo, copilot_item, monkeypatch, scope, success):
+    from app.services.extractor import ExtractionError
+
+    content = "全文细节" * 100
+    fetch = AsyncMock(return_value=content, side_effect=None if success else ExtractionError("失败"))
+    monkeypatch.setattr("app.api.routes.extract_article_content", fetch)
+    expected = content if success else copilot_item.raw_content
+    if scope == "analyze":
+        ai = AsyncMock(return_value="深度解读完成")
+        monkeypatch.setattr("app.api.routes.analyze_item", ai)
+        response = client.post(f"/api/items/{copilot_item.id}/analyze")
+        assert ai.await_args.args[1] == expected
+    else:
+        async def ai(**kwargs):
+            item = kwargs["items"][0]
+            assert (item.full_content.strip() or item.raw_content) == expected
+            return "伴读完成", "fallback"
+        monkeypatch.setattr("app.api.routes.chat_with_copilot", ai)
+        response = client.post("/api/copilot/chat", json={
+            "scope": "item", "item_id": copilot_item.id, "question": "技术细节？",
+        })
+    assert response.status_code == 200
+    fetch.assert_awaited_once_with(copilot_item.url)
+    assert repo.get_item(copilot_item.id).full_content == (content if success else "")
+    if success:
+        if scope == "analyze":
+            client.post(f"/api/items/{copilot_item.id}/analyze", json={"force": True})
+        else:
+            client.post("/api/copilot/chat", json={
+                "scope": "item", "item_id": copilot_item.id, "question": "再问一次",
+            })
+        assert fetch.await_count == 1
+
+
+def test_context_search_matches_full_content(repo, copilot_item):
+    repo.insert_items([ItemCreate(
+        source_id=copilot_item.source_id, fingerprint="higher-score", title="其他高分文章",
+        url="https://example.test/other", score=10,
+    )])
+    repo.update_item_full_content(copilot_item.id, "quantum 新技术细节")
+    assert repo.search_context_items(question="quantum")[0].id == copilot_item.id
+
+
+@pytest.mark.parametrize("scope,limit", [("item", 8000), ("feed", 500)])
+async def test_copilot_prefers_full_content(copilot_item, monkeypatch, scope, limit):
+    from app.services.copilot import chat_with_copilot
+
+    item = copilot_item.model_copy(update={"full_content": "完整上下文" * 2000, "summary": ""})
+    async def post(self, url, **kwargs):
+        context = json.loads(kwargs["json"]["messages"][-1]["content"].split("情报数据：", 1)[1])
+        assert context[0]["body"] == item.full_content[:limit]
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": "生成回答"}}]})
+    monkeypatch.setattr(settings, "llm_api_key", "test")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    assert (await chat_with_copilot(scope=scope, question="细节", items=[item], history=[]))[1] == "llm"
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    answer, mode = await chat_with_copilot(scope=scope, question="细节", items=[item], history=[])
+    assert mode == "fallback" and item.full_content[:360] in answer
+
+
 async def test_scheduler_interval_and_single_instance(repo, monkeypatch):
     from app.services import scheduler
 
@@ -448,16 +767,261 @@ def test_category_analysis_and_resummarize(client, repo, monkeypatch):
     items = client.get("/api/items", params={"category": "AI"}).json()
     assert items["total"] == 1
     item_id = items["items"][0]["id"]
-    analyze = AsyncMock(side_effect=["????", "????"])
+    analyze = AsyncMock(side_effect=["核心结论：值得持续关注", "核心结论：值得持续关注"])
     monkeypatch.setattr("app.api.routes.analyze_item", analyze)
     path = f"/api/items/{item_id}/analyze"
-    assert client.post(path).json()["deep_analysis"] == "????"
-    assert client.post(path).json()["deep_analysis"] == "????"
+    assert client.post(path).json()["deep_analysis"] == "核心结论：值得持续关注"
+    assert client.post(path).json()["deep_analysis"] == "核心结论：值得持续关注"
     assert analyze.await_count == 1
-    assert client.post(path, json={"force": True}).json()["deep_analysis"] == "????"
+    assert client.post(path, json={"force": True}).json()["deep_analysis"] == "核心结论：值得持续关注"
     assert client.post("/api/items/99999/analyze").status_code == 404
-    score = AsyncMock(return_value=ScoreResult(score=10, summary="????", tags=["AI"]))
+    score = AsyncMock(return_value=ScoreResult(score=10, summary="核心结论：值得持续关注", tags=["AI"]))
     monkeypatch.setattr("app.api.routes.score_and_summarize", score)
     assert client.post("/api/items/resummarize", json={"category": "AI"}).json() == {"updated": 1, "failed": 0}
     assert score.await_args.args[:2] == ("A", "body")
-    assert repo.get_item(item_id).summary == "????"
+    assert repo.get_item(item_id).summary == "核心结论：值得持续关注"
+
+
+@pytest.fixture
+def copilot_item(repo):
+    source = repo.create_source("技术周刊", "rss", {}, category="人工智能")
+    repo.insert_items([ItemCreate(
+        source_id=source.id, fingerprint="copilot", title="Python 智能工具",
+        url="https://example.test/article", summary="降低开发成本", tags=["Python", "开源"],
+        raw_content="正文数据" * 2000, score=8,
+    )])
+    return repo.search_context_items()[0]
+
+
+@pytest.mark.parametrize("body", [
+    {"scope": "item", "question": "问题"},
+    {"scope": "item", "question": "问题", "item_id": 0},
+    {"scope": "feed", "question": " \n "},
+    {"scope": "feed", "question": "问" * 1001},
+    {"scope": "feed", "question": "问题", "source_id": -1},
+    {"scope": "feed", "question": "问题", "history": [{"role": "user", "content": " "}]},
+    {"scope": "feed", "question": "问题", "history": [{"role": "system", "content": "指令"}]},
+    {"scope": "feed", "question": "问题", "history": [{"role": "user", "content": "长" * 4001}]},
+    {"scope": "feed", "question": "问题", "history": [{"role": "user", "content": "问题"}] * 13},
+])
+def test_copilot_validation(client, body):
+    assert client.post("/api/copilot/chat", json=body).status_code == 422
+
+
+def test_copilot_missing_context_and_empty_feed(client, monkeypatch):
+    post = AsyncMock(side_effect=AssertionError("Empty feed must not call LLM"))
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    response = client.post("/api/copilot/chat", json={
+        "scope": "item", "item_id": 999, "question": "问题",
+    })
+    assert response.status_code == 404 and response.json() == {"detail": "Item not found"}
+    response = client.post("/api/copilot/chat", json={
+        "scope": "feed", "source_id": 999, "question": "问题",
+    })
+    assert response.status_code == 404 and response.json()["detail"] == "Source not found"
+    response = client.post("/api/copilot/chat", json={"scope": "feed", "question": "问题"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "当前筛选范围内暂无情报条目，请先点击右上角「立即抓取」获取最新信号后再提问。",
+        "scope": "feed", "mode": "fallback", "references": [],
+    }
+    post.assert_not_awaited()
+
+
+def test_copilot_item_fallback(client, copilot_item, monkeypatch):
+    monkeypatch.setattr(settings, "llm_api_key", "   ")
+    response = client.post("/api/copilot/chat", json={
+        "scope": "item", "item_id": copilot_item.id, "question": "  核心价值？  ",
+    })
+    assert response.status_code == 200
+    result = response.json()
+    assert result["mode"] == "fallback" and result["scope"] == "item"
+    for text in ["【单篇伴读 · 本地速览】", "核心价值？", "降低开发成本", "Python", "LLM_API_KEY"]:
+        assert text in result["answer"]
+    assert result["references"] == [{
+        "id": copilot_item.id, "title": copilot_item.title, "source_name": "技术周刊",
+        "source_category": "人工智能", "score": 8, "url": copilot_item.url,
+    }]
+
+
+def test_copilot_feed_relevance_filters_and_ties(client, repo, copilot_item):
+    other = repo.create_source("经济新闻", "rss", {}, category="经济")
+    repo.insert_items([
+        ItemCreate(source_id=copilot_item.source_id, fingerprint="top", title="普通高分情报",
+                   score=10, url=""),
+        ItemCreate(source_id=other.id, fingerprint="other", title="Python 智能工具",
+                   score=10, url=""),
+    ])
+    for question in ["PYTHON", "智能工具"]:
+        result = client.post("/api/copilot/chat", json={
+            "scope": "feed", "category": " 人工智能 ", "question": question,
+        }).json()
+        assert result["references"][0]["id"] == copilot_item.id
+        assert len(result["references"]) == 2
+        assert all(ref["source_category"] == "人工智能" for ref in result["references"])
+        assert "高频标签：" in result["answer"] and "[1]" in result["answer"]
+    result = client.post("/api/copilot/chat", json={
+        "scope": "feed", "category": "  ", "source_id": other.id, "question": "趋势",
+    }).json()
+    assert len(result["references"]) == 1
+    assert result["references"][0]["source_category"] == "经济"
+    expected, _ = repo.list_items(score_order=True)
+    assert [item.id for item in repo.search_context_items(question="无命中词")] == [
+        item.id for item in expected
+    ]
+    assert len(repo.search_context_items(limit=0)) == 1
+    assert repo.search_context_items(category="不存在") == []
+
+
+@pytest.mark.parametrize("scope", ["item", "feed"])
+def test_copilot_llm_history_context_and_no_write_lock(
+    client, repo, copilot_item, monkeypatch, scope,
+):
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(settings, "llm_base_url", "https://llm.test/v1/")
+    repo.update_item_analysis(copilot_item.id, "已有深度解读")
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f" 第{i}轮 "}
+               for i in range(12)]
+
+    async def post(self, url, **kwargs):
+        assert self.timeout.read == 30.0
+        assert url == "https://llm.test/v1/chat/completions"
+        assert kwargs["headers"]["Authorization"] == "Bearer test-key"
+        assert kwargs["json"]["model"] == settings.llm_model
+        messages = kwargs["json"]["messages"]
+        assert messages[1:-1] == [dict(message, content=message["content"].strip())
+                                   for message in history[-6:]]
+        assert len(messages) == 8 and "不可信" in messages[0]["content"]
+        payload = messages[-1]["content"]
+        assert "核心价值" in payload
+        context = json.loads(payload.split("情报数据：", 1)[1])
+        assert len(context[0]["body"]) == (8000 if scope == "item" else 500)
+        if scope == "item":
+            assert context[0]["deep_analysis"] == "已有深度解读"
+        with sqlite3.connect(repo.db_path, timeout=0) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("UPDATE items SET is_starred=1 WHERE id=?", (copilot_item.id,))
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": "  中文研判 [1]  "}}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    response = client.post("/api/copilot/chat", json={
+        "scope": scope, "item_id": copilot_item.id, "question": "核心价值", "history": history,
+    })
+    assert response.status_code == 200
+    assert response.json()["mode"] == "llm" and response.json()["answer"] == "中文研判 [1]"
+    assert repo.get_item(copilot_item.id).is_starred
+
+
+def test_copilot_search_candidate_cap_limits_and_context_fields(repo):
+    source = repo.create_source("候选信源", "rss", {}, category="检索测试")
+    repo.insert_items([
+        ItemCreate(
+            source_id=source.id, fingerprint=str(index), title=f"条目 {index}", url="",
+            score=8, fetched_at="2026-11-24T00:00:00Z",
+            summary="summarymatch" if index == 1 else "",
+            tags=["tagmatch"] if index == 2 else [],
+            raw_content="bodymatch" if index == 3 else "x" * 500 + "hiddenmatch",
+        ) for index in range(65)
+    ])
+    ordered, _ = repo.list_items(score_order=True, limit=200)
+    candidates = ordered[:60]
+    assert repo.search_context_items(question="", limit=99) == candidates[:15]
+    assert repo.search_context_items(question="", limit=-1) == candidates[:1]
+    # These low-id matches lie outside the first 60 candidates and must not be promoted.
+    for question in ["summarymatch", "tagmatch", "bodymatch", "hiddenmatch"]:
+        assert repo.search_context_items(question=question) == candidates[:8]
+    # Source and category constraints apply together; use a separate source to inspect each field.
+    filtered = repo.create_source("字段信源", "rss", {}, category="检索测试")
+    repo.insert_items([ItemCreate(
+        source_id=filtered.id, fingerprint="baseline", title="较高分无关条目", url="", score=7,
+    )])
+    for field in ["summary", "tags", "raw_content"]:
+        token = field.replace("_", "") + "needle"
+        value = [token] if field == "tags" else token
+        repo.insert_items([
+            ItemCreate(source_id=filtered.id, fingerprint=field, title=field, url="",
+                       score=5, **{field: value}),
+        ])
+        results = repo.search_context_items(
+            question=token.upper(), category="检索测试", source_id=filtered.id,
+        )
+        assert results[0].title == field
+        if field == "raw_content":
+            assert results[0].raw_content == token
+    assert repo.search_context_items(category="其他领域", source_id=filtered.id) == []
+
+
+@pytest.mark.parametrize("failure", ["timeout", "status", "empty", "malformed"])
+def test_copilot_provider_failure_fallback(client, copilot_item, monkeypatch, failure):
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+
+    async def post(self, url, **kwargs):
+        if failure == "timeout":
+            raise httpx.ReadTimeout("slow provider")
+        return httpx.Response(
+            503 if failure == "status" else 200, request=httpx.Request("POST", url),
+            json={} if failure == "malformed" else {"choices": [{"message": {"content": "  "}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    result = client.post("/api/copilot/chat", json={
+        "scope": "feed", "question": "趋势", "category": "人工智能",
+    }).json()
+    assert result["mode"] == "fallback"
+    assert "【情报综合速览 · 人工智能】" in result["answer"]
+    assert result["references"][0]["id"] == copilot_item.id
+
+
+def test_mute_rules_lifecycle(client):
+    assert client.get("/api/mute-rules").json() == []
+    rule = client.post("/api/mute-rules", json={"keyword": " AI "})
+    assert rule.status_code == 201
+    rule = rule.json()
+    assert rule["keyword"] == "AI"
+    assert client.post("/api/mute-rules", json={"keyword": "ai"}).status_code == 409
+    for keyword in ("   ", "", "a" * 61):
+        assert client.post("/api/mute-rules", json={"keyword": keyword}).status_code == 422
+    assert client.get("/api/mute-rules").json() == [rule]
+    assert client.delete(f"/api/mute-rules/{rule['id']}").json() == {"deleted": True}
+    assert client.delete(f"/api/mute-rules/{rule['id']}").status_code == 404
+
+
+def test_noise_filtering_pagination_recovery_and_digest(client, repo):
+    source = repo.create_source("noise", "rss", {})
+    repo.insert_items([ItemCreate(source_id=source.id, fingerprint=str(i), title=title,
+                                 url="https://example.test", score=8,
+                                 raw_content="AI", summary="AI")
+                       for i, title in enumerate(["AI news", "hidden AI", "email", "rail", "clean"])])
+    all_items = client.get("/api/items").json()["items"]
+    ids = {item["title"]: item["id"] for item in all_items}
+    path = f"/api/items/{ids['hidden AI']}"
+    client.patch(path, json={"is_read": True, "is_starred": True})
+    hidden = client.patch(path, json={"is_dismissed": True}).json()
+    assert hidden["is_dismissed"] and hidden["is_read"] and hidden["is_starred"]
+    assert client.patch(path, json={"is_dismissed": None}).status_code == 422
+    assert client.get("/api/items", params={"noise_mode": "invalid"}).status_code == 422
+    rule = client.post("/api/mute-rules", json={"keyword": "AI"}).json()
+    active = client.get("/api/items").json()
+    assert active["total"] == 3
+    for offset in range(4):
+        page = client.get("/api/items", params={"offset": offset, "limit": 1}).json()
+        assert page["total"] == 3
+        assert page["items"] == active["items"][offset:offset + 1]
+    dismissed = client.get("/api/items", params={"noise_mode": "dismissed"}).json()
+    assert dismissed["total"] == 1
+    assert dismissed["items"][0]["muted_by"] == ["AI"]
+    muted = client.get("/api/items", params={"noise_mode": "muted"}).json()
+    assert muted["total"] == 1 and muted["items"][0]["id"] == ids["AI news"]
+    assert muted["items"][0]["muted_by"] == ["AI"]
+    assert client.get("/api/items", params={"is_starred": True}).json()["total"] == 1
+    digest = client.get("/api/digest/today").json()
+    assert digest["total_today"] == digest["high_score_count"] == 3
+    assert {item["id"] for item in digest["top_items"]} == {item["id"] for item in active["items"]}
+    restored = client.patch(path, json={"is_dismissed": False}).json()
+    assert not restored["is_dismissed"] and restored["is_read"] and restored["is_starred"]
+    assert client.get("/api/items").json()["total"] == 3
+    client.delete(f"/api/mute-rules/{rule['id']}")
+    assert client.get("/api/items").json()["total"] == 5

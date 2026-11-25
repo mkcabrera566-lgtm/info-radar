@@ -11,6 +11,10 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+class AnalysisError(RuntimeError):
+    pass
+
+
 class ScoreResult(BaseModel):
     score: int = Field(ge=1, le=10, strict=True)
     summary: str
@@ -71,7 +75,7 @@ async def score_and_summarize(title: str, raw_content: str, keywords: list[str])
 
 async def analyze_item(title: str, raw_content: str, url: str) -> str:
     if not settings.llm_api_key.strip():
-        return "尚未配置大模型 API Key，请在 .env 中设置 LLM_API_KEY 后使用 AI 深度解读。"
+        raise AnalysisError("尚未配置大模型 API Key，请在 .env 中设置 LLM_API_KEY 后使用 AI 深度解读。")
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
             response = await client.post(
@@ -104,4 +108,4 @@ async def analyze_item(title: str, raw_content: str, url: str) -> str:
             return content.strip()
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         logger.warning("LLM analysis failed")
-        return "模型暂时繁忙或调用超时，AI 深度解读生成失败，请稍后点击「重新解读」重试。"
+        raise AnalysisError("模型暂时繁忙或调用超时，AI 深度解读生成失败，请稍后重试。") from None

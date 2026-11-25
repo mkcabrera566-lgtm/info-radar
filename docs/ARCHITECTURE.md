@@ -20,6 +20,7 @@
 | `last_fetched_at` | TEXT | ISO-8601 UTC 字符串，**可为 NULL** |
 | `last_error` | TEXT | 最近一次抓取错误，**可为 NULL** |
 | `created_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
+| `category` | TEXT | NOT NULL DEFAULT `'未分类'`，信息源所属领域分组 |
 
 ### 表 2：`items`（采集条目）
 采用**源内去重语义**：`UNIQUE(source_id, fingerprint)`，确保不同源采集到同链接时互不覆盖、删除单源时不误删其他源数据。
@@ -32,7 +33,8 @@
 | `title` | TEXT | NOT NULL |
 | `url` | TEXT | NOT NULL |
 | `raw_content` | TEXT | NOT NULL DEFAULT `''` |
-| `deep_analysis` | TEXT | NOT NULL DEFAULT `''`??????? |
+| `full_content` | TEXT | NOT NULL DEFAULT `''`（按需抓取并清洗缓存的网页正文，未抓取时为空串） |
+| `deep_analysis` | TEXT | NOT NULL DEFAULT `''`（AI 深度解读缓存，未解读时为空串） |
 | `summary` | TEXT | NOT NULL DEFAULT `''`（AI 或规则摘要，无摘要时为空串而非 NULL） |
 | `score` | INTEGER | NOT NULL DEFAULT 5（1~10 相关性评分） |
 | `tags_json` | TEXT | NOT NULL DEFAULT `'[]'`（JSON 字符串数组） |
@@ -40,6 +42,15 @@
 | `fetched_at` | TEXT | NOT NULL，ISO-8601 UTC 抓取时间 |
 | `is_read` | INTEGER | NOT NULL DEFAULT 0 |
 | `is_starred` | INTEGER | NOT NULL DEFAULT 0 |
+| `is_dismissed` | INTEGER | NOT NULL DEFAULT 0（1=用户手动标记「不感兴趣」隐藏，0=正常） |
+
+### 表 3：`mute_rules`（屏蔽词规则）
+| 字段 | 类型 | 约束 / 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
+| `keyword` | TEXT | NOT NULL，展示用原始屏蔽词（trim 后 1~60 字符） |
+| `normalized_keyword` | TEXT | NOT NULL UNIQUE，小写归一化词（防大小写重复） |
+| `created_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
 
 ---
 
@@ -75,10 +86,11 @@ interface Source {
 - `GET /api/items`
   - Query 参数：
     - `source_id?: number`
-    - `category?: string`????????
+    - `category?: string`（按信息源所属领域精确过滤）
     - `min_score?: number`（默认 0）
     - `is_read?: boolean`
     - `is_starred?: boolean`
+    - `noise_mode?: "active" | "dismissed" | "muted"`（默认 `"active"`；`"active"` 过滤手动隐藏与命中屏蔽词的条目，但当 `is_starred=true` 时绕过降噪规则确保收藏可找回；`"dismissed"` 仅返回手动隐藏条目；`"muted"` 仅返回未手动隐藏但命中屏蔽词的条目）
     - `since?: string`（ISO-8601 UTC 时间字符串，过滤 `fetched_at >= since`）
     - `q?: string`（按 `title` / `summary` 模糊搜索）
     - `limit?: number`（默认 50，最大 200）
@@ -86,7 +98,7 @@ interface Source {
   - 排序规则：`score DESC, COALESCE(published_at, fetched_at) DESC, id DESC`
   - 返回：`{"items": Item[], "total": number}`
 - `PATCH /api/items/{id}`
-  - 请求体：`{"is_read"?: boolean, "is_starred"?: boolean}`
+  - 请求体：`{"is_read"?: boolean, "is_starred"?: boolean, "is_dismissed"?: boolean}`（隐藏不删除条目，也不联动 `is_read` 或 `is_starred`）
   - 返回：`Item`
 
 `Item` 响应类型（严格可空性）：
@@ -96,6 +108,7 @@ interface Item {
   source_id: number;
   source_name: string;
   source_category: string;
+  full_content: string;        // 非空字符串，未抓取全文时为 ""
   deep_analysis: string;
   source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
   title: string;
@@ -107,6 +120,8 @@ interface Item {
   fetched_at: string;          // 非空 ISO-8601 UTC
   is_read: boolean;
   is_starred: boolean;
+  is_dismissed: boolean;
+  muted_by: string[];          // 命中的屏蔽词列表，默认 []
 }
 ```
 
@@ -124,7 +139,7 @@ interface Item {
     ```
   - 当已有抓取任务正在执行时，**立即返回** `status: "already_running"`（不排队阻塞）。
 - `GET /api/digest/today`
-  - **统一口径**：按**本机系统时区自然日 00:00:00 对应的 UTC 时间**筛选 `fetched_at >= today_start_utc`；高分阈值固定为 `score >= 7`；`top_items` 返回最多 20 条高分条目。
+  - **统一口径**：按**本机系统时区自然日 00:00:00 对应的 UTC 时间**筛选 `fetched_at >= today_start_utc`，并同步排除已手动隐藏及命中屏蔽词的条目；高分阈值固定为 `score >= 7`；`top_items` 返回最多 20 条高分条目。
   - 返回：
     ```ts
     interface DigestToday {
@@ -136,29 +151,103 @@ interface Item {
     }
     ```
 
+### 2.5 AI 深度解读、正文抓取、批量重摘与 AI Copilot
+- `POST /api/items/{id}/extract`
+  - 请求体（可选）：`{"force"?: boolean}`（默认 `false`）
+  - 行为：按需抓取并清洗目标条目 `url` 的网页正文并缓存至 `items.full_content`；若已有非空 `full_content` 且 `force` 为 `false`，直接返回缓存后的 `Item`。
+  - 错误码：条目不存在返回 `404`；URL 非法或不安全（非 `http(s)`、指向本机/私网地址）返回 `422`；目标站点抓取失败、非文本类型或正文为空返回 `502`（返回可读中文 `detail`，不污染缓存）。
+- `POST /api/items/{id}/analyze`
+  - 请求体（可选）：`{"force"?: boolean}`（默认 `false`）
+  - 行为：若尚未缓存 `full_content`，先尽最大努力尝试抓取正文并缓存（失败不阻塞解读），再优先基于 `full_content`（回退 `raw_content`）生成深度解读。仅成功生成的解读写入 `items.deep_analysis` 缓存；未配置 `LLM_API_KEY` 或上游调用失败返回 `503`（含可读中文 `detail`），严禁将失败提示写入缓存。
+  - 返回：更新/命中缓存后的 `Item`（条目不存在返回 `404`）
+- `POST /api/items/resummarize`
+  - 请求体（可选）：`{"limit"?: number, "min_score"?: number, "category"?: string}`
+  - 返回：`{"updated": number, "failed": number}`
+- `POST /api/copilot/chat`
+  - 请求体：
+    ```ts
+    interface CopilotMessage {
+      role: "user" | "assistant";
+      content: string;            // trim 后非空，长度 1~4000
+    }
+
+    interface CopilotChatRequest {
+      scope: "item" | "feed";     // "item"=单篇伴读追问；"feed"=当前领域/全库情报综合问答
+      question: string;           // trim 后非空，长度 1~1000
+      item_id?: number;           // scope="item" 时必填（>0，缺失返回 422，不存在返回 404）
+      category?: string;          // scope="feed" 时可选：限定所属领域，空串视为不过滤（全库）
+      source_id?: number;         // scope="feed" 时可选：限定单个信息源（>0，不存在返回 404）
+      history?: CopilotMessage[]; // 可选多轮对话历史（最多接受 12 条，服务端截取最近 6 条）
+    }
+    ```
+  - 返回：
+    ```ts
+    interface CopilotReference {
+      id: number;
+      title: string;
+      source_name: string;
+      source_category: string;
+      score: number;
+      url: string;
+    }
+
+    interface CopilotChatResponse {
+      answer: string;                   // 中文回答正文
+      scope: "item" | "feed";
+      mode: "llm" | "fallback";         // "llm"=大模型生成；"fallback"=无 Key 或异常时的本地规则回答
+      references: CopilotReference[];   // 本次回答引用的情报条目列表
+    }
+    ```
+
+### 2.6 屏蔽词规则管理
+- 匹配口径：仅匹配条目的 **标题（`title`）与标签（`tags`）**（不扫描正文/摘要，不支持正则）；标签按大小写不敏感精确匹配；标题中纯 ASCII 词按词边界匹配（避免如屏蔽 `ai` 误杀 `email`），含中文或特殊字符按大小写不敏感子串匹配。
+- `GET /api/mute-rules` → `MuteRule[]`（按 `id DESC` 排序）
+- `POST /api/mute-rules` → 请求体 `{"keyword": string}`（trim 后 1~60 字符），返回 `201 Created` 与 `MuteRule`；若归一化后已存在返回 `409 Conflict`（可读中文 `detail`）
+- `DELETE /api/mute-rules/{id}` → 返回 `{"deleted": true}`（不存在返回 `404`）
+
+```ts
+interface MuteRule {
+  id: number;
+  keyword: string;
+  created_at: string;
+}
+```
+
 ---
 
-## 3. 后端内部契约（T001 → T002）
+## 3. 后端内部契约（T001 → T009）
 
-为保证 `T001` 与 `T002` 无缝衔接，固定以下 Python 模型与 Repository 接口（`db.py` 统一负责 `config_json` / `tags_json` 编解码，上层只操作 Python `dict` / `list`）：
+为保证各模块无缝衔接，固定以下 Python 模型与 Repository 接口（`db.py` 统一负责 `config_json` / `tags_json` 编解码，上层只操作 Python `dict` / `list`）：
 
 ### 3.1 `backend/app/models.py` 必须导出
 - `SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]`
+- `CopilotScope = Literal["item", "feed"]`
 - `CollectedItem(BaseModel)`：`fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `published_at: str | None = None`
 - `ItemCreate(BaseModel)`：`source_id: int`, `fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `summary: str = ""`, `score: int = 5`, `tags: list[str] = Field(default_factory=list)`, `published_at: str | None = None`, `fetched_at: str | None = None`
 - `SourceOut(BaseModel)`（字段同第 2.2 节 `Source`）
 - `ItemOut(BaseModel)`（字段同第 2.3 节 `Item`）
+- `CopilotMessage(BaseModel)`、`CopilotChatRequest(BaseModel)`、`CopilotReference(BaseModel)`、`CopilotChatResponse(BaseModel)`（字段同第 2.5 节）
+- `MuteRuleOut(BaseModel)`（字段同第 2.6 节 `MuteRule`）、`NoiseMode = Literal["active", "dismissed", "muted"]`
 
 ### 3.2 `backend/app/db.py` 必须导出 `RadarRepository` 类
 - `__init__(self, db_path: str | Path)`
 - `init_db(self, seed_defaults: bool = True) -> None`
 - `list_sources(self, enabled_only: bool = False) -> list[SourceOut]`
 - `get_source(self, source_id: int) -> SourceOut | None`
-- `create_source(self, name: str, source_type: SourceType, config: dict, enabled: bool = True) -> SourceOut`
-- `update_source(self, source_id: int, name: str | None = None, config: dict | None = None, enabled: bool | None = None) -> SourceOut | None`
+- `create_source(self, name: str, source_type: SourceType, config: dict, enabled: bool = True, category: str = "未分类") -> SourceOut`
+- `update_source(self, source_id: int, name: str | None = None, config: dict | None = None, enabled: bool | None = None, category: str | None = None) -> SourceOut | None`
 - `delete_source(self, source_id: int) -> bool`
 - `update_source_fetch_status(self, source_id: int, fetched_at: str, error: str | None = None) -> None`
+- `get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]`（只读短连接批量查重，分片避免超出 SQLite 参数上限）
 - `insert_items(self, items: list[ItemCreate]) -> int`（返回实际新增条数，使用短事务与锁冲突重试）
-- `list_items(self, *, source_id: int | None = None, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
+- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
+- `list_mute_rules(self) -> list[MuteRuleOut]`
+- `create_mute_rule(self, keyword: str) -> MuteRuleOut`（重复抛出 `ValueError` 或唯一冲突）
+- `delete_mute_rule(self, rule_id: int) -> bool`
+- `get_item(self, item_id: int) -> ItemOut | None`
+- `search_context_items(self, *, question: str = "", category: str | None = None, source_id: int | None = None, limit: int = 8) -> list[ItemOut]`
+- `update_item_analysis(self, item_id: int, deep_analysis: str) -> ItemOut | None`
+- `update_item_full_content(self, item_id: int, full_content: str) -> ItemOut | None`
+- `update_item_scoring(self, item_id: int, score: int, summary: str, tags: list[str]) -> ItemOut | None`
 - `update_item_flags(self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None) -> ItemOut | None`
 - `get_today_digest(self, since_utc: str, date_str: str, min_score: int = 7, top_limit: int = 20) -> dict`

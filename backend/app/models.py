@@ -1,8 +1,54 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]
+CopilotScope = Literal["item", "feed"]
+
+
+class CopilotMessage(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class CopilotChatRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    scope: CopilotScope
+    question: str = Field(min_length=1, max_length=1000)
+    item_id: int | None = Field(default=None, gt=0)
+    category: str | None = None
+    source_id: int | None = Field(default=None, gt=0)
+    history: list[CopilotMessage] = Field(default_factory=list, max_length=12)
+
+    @field_validator("category")
+    @classmethod
+    def normalize_category(cls, value: str | None) -> str | None:
+        return value or None
+
+    @model_validator(mode="after")
+    def require_item(self):
+        if self.scope == "item" and self.item_id is None:
+            raise ValueError("item_id is required for item scope")
+        return self
+
+
+class CopilotReference(BaseModel):
+    id: int
+    title: str
+    source_name: str
+    source_category: str
+    score: int
+    url: str
+
+
+class CopilotChatResponse(BaseModel):
+    answer: str
+    scope: CopilotScope
+    mode: Literal["llm", "fallback"]
+    references: list[CopilotReference]
 
 
 class CollectedItem(BaseModel):
@@ -39,11 +85,14 @@ class SourceOut(BaseModel):
 
 
 class ItemOut(BaseModel):
+    is_dismissed: bool = False
+    muted_by: list[str] = Field(default_factory=list)
     id: int
     source_id: int
     source_name: str
     source_type: SourceType
     source_category: str = "未分类"
+    full_content: str = ""
     deep_analysis: str = ""
     raw_content: str = Field(default="", exclude=True)
     title: str
@@ -55,3 +104,12 @@ class ItemOut(BaseModel):
     fetched_at: str
     is_read: bool
     is_starred: bool
+
+
+NoiseMode = Literal["active", "dismissed", "muted"]
+
+
+class MuteRuleOut(BaseModel):
+    id: int
+    keyword: str
+    created_at: str

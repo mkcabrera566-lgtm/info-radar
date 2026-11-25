@@ -6,10 +6,21 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from app.config import settings
-from app.db import RadarRepository
-from app.models import ItemOut, SourceOut, SourceType
+from app.db import DuplicateMuteRuleError, RadarRepository
+from app.models import (
+    CopilotChatRequest,
+    CopilotChatResponse,
+    CopilotReference,
+    ItemOut,
+    MuteRuleOut,
+    NoiseMode,
+    SourceOut,
+    SourceType,
+)
+from app.services.copilot import chat_with_copilot
+from app.services.extractor import ExtractionError, InvalidUrlError, extract_article_content
 from app.services.pipeline import FetchRunResult, run_fetch
-from app.services.scorer import analyze_item, score_and_summarize
+from app.services.scorer import AnalysisError, analyze_item, score_and_summarize
 
 router = APIRouter(prefix="/api")
 
@@ -47,6 +58,7 @@ class SourcePatch(PatchModel):
 
 
 class ItemPatch(PatchModel):
+    is_dismissed: bool | None = None
     is_read: bool | None = None
     is_starred: bool | None = None
 
@@ -71,6 +83,30 @@ class DigestToday(BaseModel):
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok", "version": "0.1.0"}
+
+
+@router.post("/copilot/chat", response_model=CopilotChatResponse)
+async def copilot_chat(body: CopilotChatRequest, repo: Repository):
+    if body.scope == "item":
+        item = repo.get_item(body.item_id)
+        if item is None:
+            raise HTTPException(404, "Item not found")
+        item = await _ensure_full_content(item, repo)
+        items = [item]
+    else:
+        if body.source_id is not None and repo.get_source(body.source_id) is None:
+            raise HTTPException(404, "Source not found")
+        items = repo.search_context_items(
+            question=body.question, category=body.category, source_id=body.source_id, limit=8
+        )
+    answer, mode = await chat_with_copilot(
+        scope=body.scope, question=body.question, items=items,
+        history=body.history, category=body.category,
+    )
+    return CopilotChatResponse(
+        answer=answer, scope=body.scope, mode=mode,
+        references=[CopilotReference(**item.model_dump()) for item in items],
+    )
 
 
 @router.get("/sources", response_model=list[SourceOut])
@@ -106,6 +142,7 @@ def list_items(
     min_score: Annotated[int, Query(ge=0, le=10)] = 0,
     is_read: bool | None = None,
     is_starred: bool | None = None,
+    noise_mode: NoiseMode = "active",
     since: AwareDatetime | None = None,
     q: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -114,6 +151,7 @@ def list_items(
     items, total = repo.list_items(
         source_id=source_id,
         category=category,
+        noise_mode=noise_mode,
         min_score=min_score,
         is_read=is_read,
         is_starred=is_starred,
@@ -123,6 +161,42 @@ def list_items(
         offset=offset,
     )
     return ItemPage(items=items, total=total)
+
+
+class ExtractRequest(BaseModel):
+    force: bool = False
+
+
+async def _ensure_full_content(item: ItemOut, repo: RadarRepository) -> ItemOut:
+    if not item.full_content.strip():
+        try:
+            text = await extract_article_content(item.url)
+        except (InvalidUrlError, ExtractionError):
+            return item
+        updated = repo.update_item_full_content(item.id, text)
+        if updated is None:
+            raise HTTPException(404, "Item not found")
+        return updated
+    return item
+
+
+@router.post("/items/{item_id}/extract", response_model=ItemOut)
+async def extract(item_id: int, repo: Repository, body: ExtractRequest | None = None):
+    item = repo.get_item(item_id)
+    if item is None:
+        raise HTTPException(404, "条目不存在")
+    if item.full_content.strip() and not (body and body.force):
+        return item
+    try:
+        text = await extract_article_content(item.url)
+    except InvalidUrlError as error:
+        raise HTTPException(422, str(error)) from error
+    except ExtractionError as error:
+        raise HTTPException(502, str(error)) from error
+    updated = repo.update_item_full_content(item_id, text)
+    if updated is None:
+        raise HTTPException(404, "条目不存在")
+    return updated
 
 
 class AnalyzeRequest(BaseModel):
@@ -160,9 +234,16 @@ async def analyze(item_id: int, repo: Repository, body: AnalyzeRequest | None = 
     item = repo.get_item(item_id)
     if item is None:
         raise HTTPException(404, "Item not found")
-    if item.deep_analysis.strip() and not (body and body.force):
+    invalid_cache = item.deep_analysis.startswith((
+        "尚未配置大模型 API Key", "模型暂时繁忙或调用超时",
+    ))
+    if item.deep_analysis.strip() and not invalid_cache and not (body and body.force):
         return item
-    analysis = await analyze_item(item.title, item.raw_content, item.url)
+    item = await _ensure_full_content(item, repo)
+    try:
+        analysis = await analyze_item(item.title, item.full_content.strip() or item.raw_content, item.url)
+    except AnalysisError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     updated = repo.update_item_analysis(item_id, analysis)
     if updated is None:
         raise HTTPException(404, "Item not found")
@@ -192,3 +273,28 @@ def digest_today(repo: Repository):
     midnight = datetime.combine(today, time.min).astimezone(UTC)
     since_utc = midnight.isoformat().replace("+00:00", "Z")
     return repo.get_today_digest(since_utc, today.isoformat(), min_score=7, top_limit=20)
+
+
+class MuteRuleCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    keyword: str = Field(min_length=1, max_length=60)
+
+
+@router.get("/mute-rules", response_model=list[MuteRuleOut])
+def list_mute_rules(repo: Repository):
+    return repo.list_mute_rules()
+
+
+@router.post("/mute-rules", status_code=201, response_model=MuteRuleOut)
+def create_mute_rule(body: MuteRuleCreate, repo: Repository):
+    try:
+        return repo.create_mute_rule(body.keyword)
+    except DuplicateMuteRuleError as error:
+        raise HTTPException(409, "该屏蔽词已存在") from error
+
+
+@router.delete("/mute-rules/{rule_id}")
+def delete_mute_rule(rule_id: int, repo: Repository):
+    if not repo.delete_mute_rule(rule_id):
+        raise HTTPException(404, "屏蔽词不存在")
+    return {"deleted": True}

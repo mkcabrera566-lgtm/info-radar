@@ -74,6 +74,42 @@ def test_source_lifecycle_and_pragmas(repo):
         assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
 
 
+def test_existing_fingerprints_empty_scoped_and_chunked(repo, monkeypatch):
+    from app.models import ItemCreate
+
+    first = repo.create_source("第一源", "rss", {})
+    second = repo.create_source("第二源", "rss", {})
+    fingerprints = [f"指纹-{index}" for index in range(1003)]
+    repo.insert_items([
+        ItemCreate(source_id=first.id, fingerprint=value, title=value, url="")
+        for value in fingerprints
+    ])
+    repo.insert_items([
+        ItemCreate(source_id=second.id, fingerprint="仅第二源", title="其他", url=""),
+    ])
+    connect = repo._connect
+    queries = []
+    connections = []
+
+    def traced_connect():
+        connection = connect()
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 501)
+        connection.set_trace_callback(queries.append)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(repo, "_connect", traced_connect)
+    assert repo.get_existing_fingerprints(first.id, []) == set()
+    assert connections == []
+    assert repo.get_existing_fingerprints(first.id, ["指纹-0", "缺失", "仅第二源"]) == {"指纹-0"}
+    queries.clear()
+    assert repo.get_existing_fingerprints(first.id, [*fingerprints, "缺失"]) == set(fingerprints)
+    assert len([query for query in queries if query.startswith("SELECT fingerprint")]) == 3
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
+
+
 def test_items_filters_digest_and_cascade(repo):
     from app.models import ItemCreate
 
@@ -317,7 +353,7 @@ def test_github_trending_upgrades_existing_source_constraint(repo):
             type TEXT NOT NULL CHECK(type IN ('rss', 'github_releases', 'hackernews')),
             config_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
             last_fetched_at TEXT, last_error TEXT, created_at TEXT NOT NULL,
-            category TEXT NOT NULL DEFAULT '???')""")
+            category TEXT NOT NULL DEFAULT '未分类')""")
     original = repo.create_source("Existing RSS", "rss", {"url": "https://test/feed"})
     repo.insert_items([
         ItemCreate(source_id=original.id, fingerprint="old", title="Saved", url="https://test")
@@ -529,3 +565,46 @@ def test_reader_columns_migrate_old_database(tmp_path):
     assert repo.get_source(1).category == "未分类"
     assert repo.get_item(1).deep_analysis == ""
     assert repo.get_item(1).title == "old"
+    assert repo.get_item(1).full_content == ""
+    assert repo.update_item_full_content(1, "升级后保存的中文全文").full_content == "升级后保存的中文全文"
+    repo.init_db(seed_defaults=False)
+    assert repo.get_item(1).full_content == "升级后保存的中文全文"
+    assert repo.update_item_full_content(999999, "不存在") is None
+    assert repo.search_context_items(question="中文全文")[0].full_content == "升级后保存的中文全文"
+    with repo._connect() as connection:
+        columns = [row for row in connection.execute("PRAGMA table_info(items)") if row[1] == "full_content"]
+        assert len(columns) == 1 and columns[0][3] == 1 and columns[0][4] == "''"
+
+
+@pytest.mark.parametrize(("keyword", "title", "tags", "matched"), [
+    ("ai", "email rail", [], False), ("ai", "AI: tools", [], True),
+    ("ai", "my_ai", [], False), ("人工智能", "关注人工智能新闻", [], True),
+    ("ai", "other", [" AI "], True), ("ai", "other", ["email"], False),
+    ("c++", "C++ tools", [], True), ("a.b", "aXb", [], False),
+    ("[x]", "literal [x]", [], True), ("ai", "other", [], False),
+])
+def test_match_mute_rules(keyword, title, tags, matched):
+    from app.db import match_mute_rules
+    from app.models import MuteRuleOut
+
+    rule = MuteRuleOut(id=1, keyword=keyword, created_at="2026-01-01T00:00:00Z")
+    assert match_mute_rules(title, tags, [rule]) == ([keyword] if matched else [])
+
+
+def test_noise_migration_preserves_existing_rows(repo):
+    from app.models import ItemCreate
+
+    source = repo.create_source("旧源", "rss", {})
+    repo.insert_items([ItemCreate(source_id=source.id, fingerprint="old", title="旧条目",
+                                 url="https://example.test", raw_content="旧正文")])
+    before = repo.list_items()[0][0]
+    with sqlite3.connect(repo.db_path) as connection:
+        connection.execute("ALTER TABLE items DROP COLUMN is_dismissed")
+        connection.execute("DROP TABLE mute_rules")
+    repo.init_db(seed_defaults=False)
+    repo.init_db(seed_defaults=False)
+    after = repo.get_item(before.id)
+    assert after == before
+    assert repo.list_mute_rules() == []
+    repo.create_mute_rule("旧")
+    assert repo.get_item(before.id).muted_by == ["旧"]

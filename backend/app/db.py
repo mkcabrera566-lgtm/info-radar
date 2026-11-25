@@ -1,6 +1,7 @@
 """SQLite persistence; connections and transactions never escape repository calls."""
 
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
 
-from app.models import ItemCreate, ItemOut, SourceOut, SourceType
+from app.models import ItemCreate, ItemOut, MuteRuleOut, NoiseMode, SourceOut, SourceType
 
 T = TypeVar("T")
 ITEM_SELECT = """SELECT i.*, s.name AS source_name, s.type AS source_type, s.category AS source_category
@@ -22,6 +23,26 @@ def _utc(value: str | None = None) -> str:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+class DuplicateMuteRuleError(ValueError):
+    pass
+
+
+def match_mute_rules(title: str, tags: list[str], rules: list[MuteRuleOut]) -> list[str]:
+    title = title.casefold()
+    tags = {tag.strip().casefold() for tag in tags}
+    matches = []
+    for rule in rules:
+        norm = rule.keyword.strip().casefold()
+        if not norm:
+            continue
+        ascii_word = re.fullmatch(r"[a-z0-9][a-z0-9._+-]*[a-z0-9]|[a-z0-9]", norm)
+        title_match = (re.search(r"(?<![a-z0-9_])" + re.escape(norm) + r"(?![a-z0-9_])", title)
+                       if ascii_word else norm in title)
+        if norm in tags or title_match:
+            matches.append(rule.keyword)
+    return matches
 
 
 class RadarRepository:
@@ -65,9 +86,10 @@ class RadarRepository:
         return SourceOut(**data)
 
     @staticmethod
-    def _item(row: sqlite3.Row) -> ItemOut:
+    def _item(row: sqlite3.Row, rules=()) -> ItemOut:
         data = dict(row)
         data["tags"] = json.loads(data.pop("tags_json"))
+        data["muted_by"] = match_mute_rules(data["title"], data["tags"], rules)
         return ItemOut(**data)
 
     def init_db(self, seed_defaults: bool = True) -> None:
@@ -122,11 +144,16 @@ class RadarRepository:
                 UNIQUE(source_id, fingerprint))""")
             for table, column, definition in (
                 ("sources", "category", "TEXT NOT NULL DEFAULT '未分类'"),
+                ("items", "full_content", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "is_dismissed", "INTEGER NOT NULL DEFAULT 0"),
                 ("items", "deep_analysis", "TEXT NOT NULL DEFAULT ''"),
             ):
                 columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            connection.execute("""CREATE TABLE IF NOT EXISTS mute_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL,
+                normalized_keyword TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_items_fetched ON items(fetched_at)")
             if seed_defaults and not connection.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
                 for name, kind, config in [
@@ -153,6 +180,33 @@ class RadarRepository:
                 + " ORDER BY id"
             ).fetchall()
             return [self._source(row) for row in rows]
+
+    def search_context_items(
+        self, *, question: str = "", category: str | None = None,
+        source_id: int | None = None, limit: int = 8,
+    ) -> list[ItemOut]:
+        clauses, params = [], []
+        if category:
+            clauses.append("s.category = ?")
+            params.append(category)
+        if source_id is not None:
+            clauses.append("i.source_id = ?")
+            params.append(source_id)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                ITEM_SELECT + where + ITEM_ORDER + " LIMIT 60", params
+            ).fetchall()
+            items = [self._item(row) for row in rows]
+        tokens = set(re.findall(r"[a-z0-9]{2,}", question.lower()))
+        for phrase in re.findall(r"[\u4e00-\u9fff]+", question):
+            tokens.update(phrase[index:index + 2] for index in range(len(phrase) - 1))
+
+        def relevance(item: ItemOut) -> int:
+            text = " ".join((item.title, item.summary, *item.tags, item.raw_content[:500], item.full_content[:500])).lower()
+            return sum(token in text for token in tokens) * 3 + item.score
+
+        return sorted(items, key=relevance, reverse=True)[:max(1, min(limit, 15))]
 
     def get_source(self, source_id: int) -> SourceOut | None:
         with closing(self._connect()) as connection:
@@ -223,6 +277,22 @@ class RadarRepository:
             )
         )
 
+    def get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]:
+        if not fingerprints:
+            return set()
+        existing: set[str] = set()
+        with closing(self._connect()) as connection:
+            for start in range(0, len(fingerprints), 500):
+                chunk = fingerprints[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    f"SELECT fingerprint FROM items WHERE source_id=? "
+                    f"AND fingerprint IN ({placeholders})",
+                    [source_id, *chunk],
+                )
+                existing.update(row["fingerprint"] for row in rows)
+        return existing
+
     def insert_items(self, items: list[ItemCreate]) -> int:
         if not items:
             return 0
@@ -265,6 +335,7 @@ class RadarRepository:
         min_score: int = 0,
         is_read: bool | None = None,
         is_starred: bool | None = None,
+        noise_mode: NoiseMode = "active",
         since: str | None = None,
         q: str | None = None,
         limit: int = 50,
@@ -292,17 +363,57 @@ class RadarRepository:
         where = " WHERE " + " AND ".join(conditions)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
-            total = connection.execute("SELECT COUNT(*) FROM items i JOIN sources s ON s.id=i.source_id" + where, params).fetchone()[0]
+            rules = self._rules(connection)
             rows = connection.execute(
-                ITEM_SELECT + where + (" ORDER BY i.score DESC, i.id DESC" if score_order else ITEM_ORDER) + " LIMIT ? OFFSET ?",
-                (*params, max(0, min(limit, 200)), max(0, offset)),
+                ITEM_SELECT + where + (" ORDER BY i.score DESC, i.id DESC" if score_order else ITEM_ORDER), params,
             ).fetchall()
-            return [self._item(row) for row in rows], total
+            items = [self._item(row, rules) for row in rows]
+            if noise_mode == "dismissed":
+                items = [item for item in items if item.is_dismissed]
+            elif noise_mode == "muted":
+                items = [item for item in items if not item.is_dismissed and item.muted_by]
+            elif is_starred is not True:
+                items = [item for item in items if not item.is_dismissed and not item.muted_by]
+            offset = max(0, offset)
+            return items[offset:offset + max(0, min(limit, 200))], len(items)
+
+    @staticmethod
+    def _rules(connection) -> list[MuteRuleOut]:
+        return [MuteRuleOut(**dict(row)) for row in connection.execute(
+            "SELECT id, keyword, created_at FROM mute_rules ORDER BY id DESC"
+        )]
+
+    def list_mute_rules(self) -> list[MuteRuleOut]:
+        with closing(self._connect()) as connection:
+            return self._rules(connection)
+
+    def create_mute_rule(self, keyword: str) -> MuteRuleOut:
+        keyword = keyword.strip()
+        if not 1 <= len(keyword) <= 60:
+            raise ValueError("屏蔽词长度须为 1~60 字符")
+
+        def create(connection):
+            try:
+                cursor = connection.execute(
+                    "INSERT INTO mute_rules(keyword, normalized_keyword, created_at) VALUES (?,?,?)",
+                    (keyword, keyword.casefold(), _utc()),
+                )
+            except sqlite3.IntegrityError as error:
+                raise DuplicateMuteRuleError("该屏蔽词已存在") from error
+            return MuteRuleOut(**dict(connection.execute(
+                "SELECT * FROM mute_rules WHERE id=?", (cursor.lastrowid,)
+            ).fetchone()))
+        return self._write(create)
+
+    def delete_mute_rule(self, rule_id: int) -> bool:
+        return self._write(lambda connection: connection.execute(
+            "DELETE FROM mute_rules WHERE id=?", (rule_id,)
+        ).rowcount > 0)
 
     def get_item(self, item_id: int) -> ItemOut | None:
         with closing(self._connect()) as connection:
             row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-            return self._item(row) if row else None
+            return self._item(row, self._rules(connection)) if row else None
 
     def _update_item(self, item_id: int, fields: dict) -> ItemOut | None:
         def update(connection):
@@ -311,8 +422,11 @@ class RadarRepository:
                 (*fields.values(), item_id),
             )
             row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-            return self._item(row) if row else None
+            return self._item(row, self._rules(connection)) if row else None
         return self._write(update)
+
+    def update_item_full_content(self, item_id: int, full_content: str) -> ItemOut | None:
+        return self._update_item(item_id, {"full_content": full_content})
 
     def update_item_analysis(self, item_id: int, deep_analysis: str) -> ItemOut | None:
         return self._update_item(item_id, {"deep_analysis": deep_analysis})
@@ -325,11 +439,12 @@ class RadarRepository:
         })
 
     def update_item_flags(
-        self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None
+        self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None,
+        is_dismissed: bool | None = None
     ) -> ItemOut | None:
         fields = {
             key: value
-            for key, value in (("is_read", is_read), ("is_starred", is_starred))
+            for key, value in (("is_read", is_read), ("is_starred", is_starred), ("is_dismissed", is_dismissed))
             if value is not None
         }
 
@@ -340,7 +455,7 @@ class RadarRepository:
                     (*fields.values(), item_id),
                 )
             row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-            return self._item(row) if row else None
+            return self._item(row, self._rules(connection)) if row else None
 
         return self._write(update)
 
@@ -350,18 +465,14 @@ class RadarRepository:
         since = _utc(since_utc)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
-            total, high = connection.execute(
-                "SELECT COUNT(*), COALESCE(SUM(score>=?),0) FROM items WHERE fetched_at>=?",
-                (min_score, since),
-            ).fetchone()
-            rows = connection.execute(
-                ITEM_SELECT + " WHERE i.fetched_at>=? AND i.score>=?" + ITEM_ORDER + " LIMIT ?",
-                (since, min_score, max(0, min(top_limit, 20))),
-            ).fetchall()
+            rules = self._rules(connection)
+            items = [self._item(row, rules) for row in connection.execute(
+                ITEM_SELECT + " WHERE i.fetched_at>=?" + ITEM_ORDER, (since,)
+            )]
+            items = [item for item in items if not item.is_dismissed and not item.muted_by]
+            high = [item for item in items if item.score >= min_score]
             return {
-                "date": date_str,
-                "since_utc": since_utc,
-                "total_today": total,
-                "high_score_count": high,
-                "top_items": [self._item(row) for row in rows],
+                "date": date_str, "since_utc": since_utc,
+                "total_today": len(items), "high_score_count": len(high),
+                "top_items": high[:max(0, min(top_limit, 20))],
             }
