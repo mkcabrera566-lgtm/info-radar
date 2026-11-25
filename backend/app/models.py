@@ -106,6 +106,7 @@ class ItemOut(BaseModel):
     is_starred: bool
 
 
+ItemSortBy = Literal["relevance", "latest"]
 NoiseMode = Literal["active", "dismissed", "muted"]
 
 

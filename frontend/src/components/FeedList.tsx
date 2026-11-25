@@ -1,9 +1,13 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { EyeOff, Check, ChevronLeft, ChevronRight, Inbox, LoaderCircle, Radio, RefreshCw, Sparkles, Star, X } from 'lucide-react'
-import { api, relativeTime, type DigestToday, type Item, type Source } from '../api/client'
+import { api, relativeTime, type DigestToday, type Item, type ItemSortBy, type Source } from '../api/client'
 import { PAGE_SIZE, scoreBadgeStyle } from './shared'
 
 type Props = {
+  sortBy: ItemSortBy; onSortChange: (value: ItemSortBy) => void
+  minScore: number; onScoreChange: (value: number) => void
+  timeRange: 'all' | 'today' | 'week'; onTimeChange: (value: 'all' | 'today' | 'week') => void
+  todayView: boolean; tag: string | undefined; onTagClick: (tag: string) => void; onResetFilters: () => void
   sources: Source[]
   digest: DigestToday | null
   category: string | undefined
@@ -32,6 +36,7 @@ type Props = {
 }
 
 export default function FeedList({
+  sortBy, onSortChange, minScore, onScoreChange, timeRange, onTimeChange, todayView, tag: activeTag, onTagClick, onResetFilters,
   sources,
   digest,
   category,
@@ -128,12 +133,23 @@ export default function FeedList({
             )}
             <span>{pending.has('resummarize') ? '刷新中…' : '刷新中文摘要'}</span>
           </button>
-          <span className="hidden text-[12px] text-[#5f6368] sm:inline">
-            按相关性排序
-          </span>
+          <div className="inline-flex rounded-full bg-[#f0f4f9] p-0.5" role="group" aria-label="排序方式">
+            {([['relevance', '按相关性'], ['latest', '按最新']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={sortBy === value} onClick={() => onSortChange(value)} className={`whitespace-nowrap rounded-full px-3 py-1 text-[12px] ${sortBy === value ? 'bg-[#d3e3fd] text-[#041e49]' : 'text-[#444746] hover:bg-[#e3e7ed]'}`}>{label}</button>)}
+          </div>
         </div>
       </div>
 
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#edf1f7] px-5 py-2" aria-label="快捷筛选">
+        <div className="inline-flex flex-wrap gap-1" role="group" aria-label="评分阈值">
+          {([[0, '全部评分'], [7, '≥ 7 分'], [8, '≥ 8 分']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={minScore === value} onClick={() => onScoreChange(value)} className={`rounded-full px-2.5 py-1 text-[12px] ${minScore === value ? 'bg-[#d3e3fd] text-[#041e49]' : 'bg-[#f0f4f9] text-[#444746] hover:bg-[#e3e7ed]'}`}>{label}</button>)}
+        </div>
+        <div className="inline-flex flex-wrap gap-1" role="group" aria-label="时间范围">
+          {([['all', '全部时间'], ['today', '今日'], ['week', '近 7 天']] as const).map(([value, label]) => <button key={value} type="button" disabled={todayView} aria-pressed={(todayView ? 'today' : timeRange) === value} onClick={() => onTimeChange(value)} className={`rounded-full px-2.5 py-1 text-[12px] disabled:cursor-default ${(todayView ? 'today' : timeRange) === value ? 'bg-[#d3e3fd] text-[#041e49]' : 'bg-[#f0f4f9] text-[#444746] hover:bg-[#e3e7ed] disabled:opacity-50'}`}>{label}</button>)}
+        </div>
+        {todayView && <span className="text-[11px] text-[#5f6368]">今日精选固定为今日</span>}
+        {activeTag && <button type="button" onClick={() => onTagClick(activeTag)} aria-label={`清除标签 ${activeTag}`} className="rounded-full bg-[#d3e3fd] px-2.5 py-1 text-[12px] text-[#041e49]">#{activeTag} ×</button>}
+        {(minScore !== 0 || timeRange !== 'all' || activeTag) && <button type="button" onClick={onResetFilters} className="rounded-full px-2.5 py-1 text-[12px] text-[#0b57d0] hover:bg-[#f0f4f9]">重置筛选</button>}
+      </div>
       {/* Meta Error Alert */}
       {metaError && (
         <div
@@ -305,12 +321,12 @@ export default function FeedList({
                         {relativeTime(item.published_at ?? item.fetched_at)}
                       </time>
                       {item.tags.slice(0, 3).map((tag, idx) => (
-                        <span
+                        <button type="button" onClick={(event) => { event.stopPropagation(); onTagClick(tag) }} aria-pressed={tag.trim().toLowerCase() === activeTag?.trim().toLowerCase()}
                           key={`${tag}-${idx}`}
-                          className="rounded-md bg-[#f0f4f9] px-1.5 py-0.5 text-[10.5px] text-[#444746]"
+                          className={`rounded-md px-1.5 py-0.5 text-[10.5px] ${tag.trim().toLowerCase() === activeTag?.trim().toLowerCase() ? 'bg-[#d3e3fd] text-[#041e49]' : 'bg-[#f0f4f9] text-[#444746]'}`}
                         >
-                          {tag}
-                        </span>
+                          #{tag}
+                        </button>
                       ))}
                     </div>
                   </div>

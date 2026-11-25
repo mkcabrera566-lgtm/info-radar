@@ -10,7 +10,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
 
-from app.models import ItemCreate, ItemOut, MuteRuleOut, NoiseMode, SourceOut, SourceType
+from app.models import (
+    ItemCreate,
+    ItemOut,
+    ItemSortBy,
+    MuteRuleOut,
+    NoiseMode,
+    SourceOut,
+    SourceType,
+)
 
 T = TypeVar("T")
 ITEM_SELECT = """SELECT i.*, s.name AS source_name, s.type AS source_type, s.category AS source_category
@@ -332,6 +340,8 @@ class RadarRepository:
         source_id: int | None = None,
         category: str | None = None,
         score_order: bool = False,
+        sort_by: ItemSortBy = "relevance",
+        tag: str | None = None,
         min_score: int = 0,
         is_read: bool | None = None,
         is_starred: bool | None = None,
@@ -365,7 +375,9 @@ class RadarRepository:
             connection.execute("BEGIN")
             rules = self._rules(connection)
             rows = connection.execute(
-                ITEM_SELECT + where + (" ORDER BY i.score DESC, i.id DESC" if score_order else ITEM_ORDER), params,
+                ITEM_SELECT + where + (" ORDER BY i.score DESC, i.id DESC" if score_order else
+                    " ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.score DESC, i.id DESC"
+                    if sort_by == "latest" else ITEM_ORDER), params,
             ).fetchall()
             items = [self._item(row, rules) for row in rows]
             if noise_mode == "dismissed":
@@ -374,6 +386,9 @@ class RadarRepository:
                 items = [item for item in items if not item.is_dismissed and item.muted_by]
             elif is_starred is not True:
                 items = [item for item in items if not item.is_dismissed and not item.muted_by]
+            norm_tag = (tag or "").strip().casefold()
+            if norm_tag:
+                items = [item for item in items if any(t.strip().casefold() == norm_tag for t in item.tags)]
             offset = max(0, offset)
             return items[offset:offset + max(0, min(limit, 200))], len(items)
 

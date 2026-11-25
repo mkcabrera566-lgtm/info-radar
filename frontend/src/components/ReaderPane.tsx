@@ -6,6 +6,8 @@ import { SourceTypeIcon, sourceTypeLabel, scoreBadgeStyle } from './shared'
 import CopilotPanel from './CopilotPanel'
 
 type Props = {
+  tag: string | undefined
+  onTagClick: (tag: string) => void
   onMuteTag: (tag: string) => Promise<void>
   sources: Source[]
   digest: DigestToday | null
@@ -33,6 +35,7 @@ type Props = {
 }
 
 export default function ReaderPane({
+  tag: activeTag, onTagClick,
   onMuteTag,
   sources,
   digest,
@@ -181,12 +184,10 @@ export default function ReaderPane({
                 相关性 {selectedItem.score} / 10
               </span>
               {selectedItem.tags.map((tag, i) => (
-                <button type="button" title={`屏蔽 #${tag}：将隐藏后续标题或标签命中的内容`} onClick={() => void onMuteTag(tag)}
-                  key={`${tag}-${i}`}
-                  className="rounded-full bg-[#f0f4f9] px-3 py-1 text-[12px] text-[#444746]"
-                >
-                  #{tag} · 屏蔽
-                </button>
+                <span key={`${tag}-${i}`} className="inline-flex items-center rounded-full bg-[#f0f4f9]">
+                  <button type="button" aria-pressed={activeTag?.trim().toLowerCase() === tag.trim().toLowerCase()} onClick={() => onTagClick(tag)} className={`rounded-full px-3 py-1 text-[12px] ${activeTag?.trim().toLowerCase() === tag.trim().toLowerCase() ? 'bg-[#d3e3fd] text-[#041e49]' : 'text-[#444746] hover:bg-[#e3e7ed]'}`}>#{tag}</button>
+                  <button type="button" title={`屏蔽 #${tag}：将隐藏后续标题或标签命中的内容`} aria-label={`屏蔽标签 ${tag}`} onClick={() => void onMuteTag(tag)} className="rounded-full px-2 py-1 text-[12px] text-[#5f6368] hover:bg-[#e3e7ed]">屏蔽</button>
+                </span>
               ))}
             </div>
 

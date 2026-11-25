@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Radio, RefreshCw, Search, X } from 'lucide-react'
-import { api, type DigestToday, type CopilotScope, type Item, type ItemQuery, type MuteRule, type Source } from './api/client'
+import { api, type DigestToday, type CopilotScope, type Item, type ItemQuery, type ItemSortBy, type MuteRule, type Source } from './api/client'
 import { VIEWS, type View, PAGE_SIZE, getErrorMessage } from './components/shared'
 
 import SourceSidebar from './components/SourceSidebar'
@@ -29,6 +29,13 @@ export default function App() {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
+  const [sortBy, setSortBy] = useState<ItemSortBy>('relevance')
+  const [minScore, setMinScore] = useState(0)
+  const [timeRange, setTimeRange] = useState<'all' | 'today' | 'week'>('all')
+  const [tag, setTag] = useState<string>()
+  const changeFilter = (change: () => void) => { change(); setPage(0) }
+  const toggleTag = (value: string) => changeFilter(() => setTag(current => current?.trim().toLowerCase() === value.trim().toLowerCase() ? undefined : value))
+  const resetFilters = () => changeFilter(() => { setMinScore(0); setTimeRange('all'); setTag(undefined) })
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -116,31 +123,30 @@ export default function App() {
 
   // Load items list
   useEffect(() => {
-    const scope = JSON.stringify([view, category, sourceId, query])
+    const scope = JSON.stringify([view, category, sourceId, query, sortBy, minScore, timeRange, tag])
     if (listScopeRef.current !== scope) {
       listScopeRef.current = scope
       selectReader(null)
       setItems([])
       setExpandedItemId(null)
     }
-    if (view === 'today' && !digest) {
-      setItems([])
-      setTotal(0)
-      setLoading(false)
-      return
-    }
     const version = ++listRequestVersion.current
     const controller = new AbortController()
     const params: ItemQuery = {
+      sort_by: sortBy, tag,
+      min_score: view === 'today' ? Math.max(7, minScore) : minScore,
       source_id: sourceId,
       category,
       q: query || undefined,
       limit: PAGE_SIZE,
       offset: page * PAGE_SIZE,
     }
-    if (view === 'today') {
-      params.min_score = 7
-      params.since = digest!.since_utc
+    const effectiveRange = view === 'today' ? 'today' : timeRange
+    if (effectiveRange !== 'all') {
+      const start = new Date()
+      start.setHours(0, 0, 0, 0)
+      if (effectiveRange === 'week') start.setDate(start.getDate() - 6)
+      params.since = start.toISOString()
     }
     if (view === 'unread') params.is_read = false
     if (view === 'starred') params.is_starred = true
@@ -166,7 +172,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [view, sourceId, category, query, page, revision, digest?.since_utc])
+  }, [view, sourceId, category, query, page, revision, sortBy, minScore, timeRange, tag])
 
   const selectedItem = activeItem?.id === selectedItemId ? activeItem : null
 
@@ -382,6 +388,10 @@ export default function App() {
 
         {/* Pane 2: Middle Feed Stream */}
         <FeedList
+          sortBy={sortBy} onSortChange={value => changeFilter(() => setSortBy(value))}
+          minScore={minScore} onScoreChange={value => changeFilter(() => setMinScore(value))}
+          timeRange={timeRange} onTimeChange={value => changeFilter(() => setTimeRange(value))}
+          todayView={view === 'today'} tag={tag} onTagClick={toggleTag} onResetFilters={resetFilters}
           sources={sources}
           digest={digest}
           category={category}
@@ -411,6 +421,7 @@ export default function App() {
 
         {/* Pane 3: Right Reader & AI Summary Panel */}
         <ReaderPane
+          tag={tag} onTagClick={toggleTag}
           onMuteTag={onMuteTag}
           sources={sources}
           digest={digest}

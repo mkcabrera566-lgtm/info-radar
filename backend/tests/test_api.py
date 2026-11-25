@@ -1025,3 +1025,40 @@ def test_noise_filtering_pagination_recovery_and_digest(client, repo):
     assert client.get("/api/items").json()["total"] == 3
     client.delete(f"/api/mute-rules/{rule['id']}")
     assert client.get("/api/items").json()["total"] == 5
+
+
+def test_item_sorting_and_invalid_sort(client, repo):
+    source = repo.create_source("Sort", "rss", {})
+    for title, score, published, fetched in [
+        ("high", 9, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        ("fallback", 7, None, "2026-01-03T00:00:00Z"),
+        ("middle", 8, "2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z"),
+    ]:
+        repo.insert_items([ItemCreate(source_id=source.id, fingerprint=title, title=title,
+                                      url="", score=score, published_at=published, fetched_at=fetched)])
+    for sort, expected in [("relevance", ["high", "middle", "fallback"]),
+                           ("latest", ["fallback", "middle", "high"])]:
+        result = client.get("/api/items", params={"sort_by": sort}).json()
+        assert [item["title"] for item in result["items"]] == expected
+    assert client.get("/api/items", params={"sort_by": "invalid"}).status_code == 422
+
+
+def test_tag_filter_combines_with_filters_and_pagination(client, repo):
+    source = repo.create_source("Tags", "rss", {})
+    for title, tags, score, fetched in [
+        ("one", [" AI "], 9, "2026-01-03T00:00:00Z"),
+        ("two", ["ai"], 8, "2026-01-03T00:00:00Z"),
+        ("email", ["Email"], 10, "2026-01-03T00:00:00Z"),
+        ("hidden", ["AI", "blocked"], 10, "2026-01-03T00:00:00Z"),
+        ("old", ["AI"], 10, "2026-01-01T00:00:00Z"),
+        ("low", ["AI"], 5, "2026-01-03T00:00:00Z"),
+    ]:
+        repo.insert_items([ItemCreate(source_id=source.id, fingerprint=title, title=title,
+                                      url="", tags=tags, score=score, fetched_at=fetched)])
+    repo.create_mute_rule("blocked")
+    params = {"tag": " aI ", "min_score": 7, "since": "2026-01-02T00:00:00Z", "limit": 1}
+    first = client.get("/api/items", params=params).json()
+    second = client.get("/api/items", params={**params, "offset": 1}).json()
+    assert first["total"] == second["total"] == 2
+    assert [first["items"][0]["title"], second["items"][0]["title"]] == ["one", "two"]
+    assert client.get("/api/items", params={"tag": "  "}).json()["total"] == 5

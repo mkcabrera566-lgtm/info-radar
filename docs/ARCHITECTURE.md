@@ -91,6 +91,8 @@ interface Source {
     - `is_read?: boolean`
     - `is_starred?: boolean`
     - `noise_mode?: "active" | "dismissed" | "muted"`（默认 `"active"`；`"active"` 过滤手动隐藏与命中屏蔽词的条目，但当 `is_starred=true` 时绕过降噪规则确保收藏可找回；`"dismissed"` 仅返回手动隐藏条目；`"muted"` 仅返回未手动隐藏但命中屏蔽词的条目）
+    - `sort_by?: "relevance" | "latest"`（默认 `"relevance"`；`"relevance"` 按 `score DESC, COALESCE(published_at, fetched_at) DESC, id DESC`；`"latest"` 按 `COALESCE(published_at, fetched_at) DESC, score DESC, id DESC`）
+    - `tag?: string`（可选，按 `tags` 大小写不敏感精确匹配过滤，空白串忽略）
     - `since?: string`（ISO-8601 UTC 时间字符串，过滤 `fetched_at >= since`）
     - `q?: string`（按 `title` / `summary` 模糊搜索）
     - `limit?: number`（默认 50，最大 200）
@@ -227,7 +229,7 @@ interface MuteRule {
 - `SourceOut(BaseModel)`（字段同第 2.2 节 `Source`）
 - `ItemOut(BaseModel)`（字段同第 2.3 节 `Item`）
 - `CopilotMessage(BaseModel)`、`CopilotChatRequest(BaseModel)`、`CopilotReference(BaseModel)`、`CopilotChatResponse(BaseModel)`（字段同第 2.5 节）
-- `MuteRuleOut(BaseModel)`（字段同第 2.6 节 `MuteRule`）、`NoiseMode = Literal["active", "dismissed", "muted"]`
+- `MuteRuleOut(BaseModel)`（字段同第 2.6 节 `MuteRule`）、`NoiseMode = Literal["active", "dismissed", "muted"]`、`ItemSortBy = Literal["relevance", "latest"]`
 
 ### 3.2 `backend/app/db.py` 必须导出 `RadarRepository` 类
 - `__init__(self, db_path: str | Path)`
@@ -240,7 +242,7 @@ interface MuteRule {
 - `update_source_fetch_status(self, source_id: int, fetched_at: str, error: str | None = None) -> None`
 - `get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]`（只读短连接批量查重，分片避免超出 SQLite 参数上限）
 - `insert_items(self, items: list[ItemCreate]) -> int`（返回实际新增条数，使用短事务与锁冲突重试）
-- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
+- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, sort_by: ItemSortBy = "relevance", tag: str | None = None, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
 - `list_mute_rules(self) -> list[MuteRuleOut]`
 - `create_mute_rule(self, keyword: str) -> MuteRuleOut`（重复抛出 `ValueError` 或唯一冲突）
 - `delete_mute_rule(self, rule_id: int) -> bool`

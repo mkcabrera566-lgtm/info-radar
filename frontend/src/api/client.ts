@@ -1,3 +1,4 @@
+export type ItemSortBy = 'relevance' | 'latest'
 export type NoiseMode = 'active' | 'dismissed' | 'muted'
 export interface MuteRule { id: number; keyword: string; created_at: string }
 export type SourceType = 'rss' | 'github_releases' | 'hackernews' | 'github_trending'
@@ -30,6 +31,7 @@ export interface FetchRunResult {
   errors: Array<{ source_id: number; error: string }>
 }
 export interface ItemQuery {
+  sort_by?: ItemSortBy; tag?: string
   noise_mode?: NoiseMode
   category?: string; source_id?: number; min_score?: number; is_read?: boolean; is_starred?: boolean
   since?: string; q?: string; limit?: number; offset?: number
