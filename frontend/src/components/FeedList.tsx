@@ -1,9 +1,10 @@
-import type { Dispatch, SetStateAction } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
 import { EyeOff, Check, ChevronLeft, ChevronRight, Inbox, LoaderCircle, Radio, RefreshCw, Sparkles, Star, X } from 'lucide-react'
 import { api, relativeTime, type DigestToday, type Item, type ItemSortBy, type Source } from '../api/client'
 import { PAGE_SIZE, scoreBadgeStyle } from './shared'
 
 type Props = {
+  dedup: boolean; onDedupChange: () => void; dedupDisabled: boolean
   sortBy: ItemSortBy; onSortChange: (value: ItemSortBy) => void
   minScore: number; onScoreChange: (value: number) => void
   timeRange: 'all' | 'today' | 'week'; onTimeChange: (value: 'all' | 'today' | 'week') => void
@@ -36,6 +37,7 @@ type Props = {
 }
 
 export default function FeedList({
+  dedup, onDedupChange, dedupDisabled,
   sortBy, onSortChange, minScore, onScoreChange, timeRange, onTimeChange, todayView, tag: activeTag, onTagClick, onResetFilters,
   sources,
   digest,
@@ -63,6 +65,7 @@ export default function FeedList({
   fetching,
   page,
 }: Props) {
+  const [expandedSources, setExpandedSources] = useState<Set<number>>(new Set())
   return (
     <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[22px] bg-white ring-1 ring-[#e3e7ed]/80">
       {/* Feed Sticky Header */}
@@ -140,6 +143,11 @@ export default function FeedList({
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#edf1f7] px-5 py-2" aria-label="快捷筛选">
+        <button type="button" aria-pressed={dedup} disabled={dedupDisabled} onClick={onDedupChange}
+          title={dedupDisabled ? '单源和收藏视图保留独立条目' : '合并展示相同链接的条目'}
+          className={`rounded-full px-2.5 py-1 text-[12px] disabled:opacity-50 ${dedup ? 'bg-[#d3e3fd] text-[#041e49]' : 'bg-[#f0f4f9] text-[#444746]'}`}>
+          同链接折叠{dedupDisabled ? '（当前视图不适用）' : ''}
+        </button>
         <div className="inline-flex flex-wrap gap-1" role="group" aria-label="评分阈值">
           {([[0, '全部评分'], [7, '≥ 7 分'], [8, '≥ 8 分']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={minScore === value} onClick={() => onScoreChange(value)} className={`rounded-full px-2.5 py-1 text-[12px] ${minScore === value ? 'bg-[#d3e3fd] text-[#041e49]' : 'bg-[#f0f4f9] text-[#444746] hover:bg-[#e3e7ed]'}`}>{label}</button>)}
         </div>
@@ -328,7 +336,20 @@ export default function FeedList({
                           #{tag}
                         </button>
                       ))}
+                      {item.duplicate_count > 1 && <button type="button" aria-expanded={expandedSources.has(item.id)}
+                        onClick={event => { event.stopPropagation(); setExpandedSources(previous => {
+                          const next = new Set(previous); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next
+                        }) }} className="rounded-full bg-[#d3e3fd] px-2.5 py-1 font-medium text-[#041e49]">
+                        同链接 · {item.duplicate_count} 源
+                      </button>}
                     </div>
+                    {expandedSources.has(item.id) && item.related_sources.length > 0 && <ul className="mt-2 space-y-2 rounded-2xl bg-[#f0f4f9] p-3 text-[12px] text-[#444746]" onClick={event => event.stopPropagation()}>
+                      {item.related_sources.map(source => <li key={source.item_id} className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{source.source_name}</span><span>{source.source_category}</span>
+                        <span>{relativeTime(source.published_at ?? source.fetched_at)}</span>
+                        {/^https?:\/\//i.test(source.url) && <a href={source.url} target="_blank" rel="noopener noreferrer" className="text-[#0b57d0] hover:underline">原文 ↗</a>}
+                      </li>)}
+                    </ul>}
                   </div>
 
                   {/* Quick Action Icons */}

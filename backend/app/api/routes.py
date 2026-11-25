@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.collectors.base import canonicalize_url
 from app.config import settings
 from app.db import DuplicateMuteRuleError, RadarRepository
 from app.models import (
@@ -21,7 +22,12 @@ from app.models import (
 from app.services.copilot import chat_with_copilot
 from app.services.extractor import ExtractionError, InvalidUrlError, extract_article_content
 from app.services.pipeline import FetchRunResult, run_fetch
-from app.services.scorer import AnalysisError, analyze_item, score_and_summarize
+from app.services.scorer import (
+    AnalysisError,
+    analyze_item,
+    build_score_cache_key,
+    score_and_summarize,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -146,6 +152,7 @@ def list_items(
     noise_mode: NoiseMode = "active",
     sort_by: ItemSortBy = "relevance",
     tag: str | None = None,
+    dedup: bool = True,
     since: AwareDatetime | None = None,
     q: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -157,6 +164,7 @@ def list_items(
         noise_mode=noise_mode,
         sort_by=sort_by,
         tag=tag,
+        dedup=dedup,
         min_score=min_score,
         is_read=is_read,
         is_starred=is_starred,
@@ -218,7 +226,7 @@ class ResummarizeRequest(BaseModel):
 async def resummarize(repo: Repository, body: ResummarizeRequest | None = None):
     body = body or ResummarizeRequest()
     items, _ = repo.list_items(category=body.category, min_score=body.min_score,
-                               limit=body.limit, score_order=True)
+                               limit=body.limit, score_order=True, dedup=False)
     semaphore = asyncio.Semaphore(3)
     keywords = [word.strip() for word in settings.interest_keywords.split(",") if word.strip()]
 
@@ -226,7 +234,15 @@ async def resummarize(repo: Repository, body: ResummarizeRequest | None = None):
         try:
             async with semaphore:
                 result = await score_and_summarize(item.title, item.raw_content, keywords)
-            return repo.update_item_scoring(item.id, result.score, result.summary, result.tags) is not None
+            cache_key = build_score_cache_key(
+                canonicalize_url(item.url), item.title, item.raw_content, keywords,
+                model=settings.llm_model,
+                expected_mode="llm" if settings.llm_api_key.strip() else "rule",
+            )
+            return repo.update_item_scoring(
+                item.id, result.score, result.summary, result.tags,
+                score_cache_key=cache_key, score_mode=result.mode,
+            ) is not None
         except Exception:  # noqa: BLE001 - count failures independently per item
             return False
 

@@ -145,16 +145,17 @@ def test_items_filters_digest_and_cascade(repo):
     assert repo.insert_items([]) == 0
     assert repo.insert_items([one]) == 0
     items, total = repo.list_items()
-    assert total == 4 and items[0].title == "Old"
+    assert total == 3 and items[0].title == "Old"
+    assert items[1].duplicate_count == 2
     assert items[1].source_id == second.id
     assert items[1].tags == ["开源"]
     assert items[1].source_name == "Second" and items[1].source_type == "hackernews"
     assert repo.list_items(source_id=first.id)[1] == 3
-    assert repo.list_items(min_score=8)[1] == 3
+    assert repo.list_items(min_score=8)[1] == 2
     assert repo.list_items(q="unique")[1] == 1
-    assert repo.list_items(q="Python")[1] == 2
+    assert repo.list_items(q="Python")[1] == 1
     assert len(repo.list_items(limit=1, offset=1)[0]) == 1
-    assert repo.list_items(since="2026-11-24T00:00:00+00:00")[1] == 3
+    assert repo.list_items(since="2026-11-24T00:00:00+00:00")[1] == 2
     item = repo.update_item_flags(items[1].id, is_read=True, is_starred=True)
     assert item.is_read and item.is_starred
     assert repo.list_items(is_read=True, is_starred=True)[1] == 1
@@ -163,7 +164,7 @@ def test_items_filters_digest_and_cascade(repo):
     assert repo.update_item_flags(item.id) == repo.list_items(is_starred=True)[0][0]
     assert repo.update_item_flags(99999, True) is None
     digest = repo.get_today_digest("2026-11-24T00:00:00Z", "2026-11-24", top_limit=1)
-    assert digest["total_today"] == 3 and digest["high_score_count"] == 2
+    assert digest["total_today"] == 2 and digest["high_score_count"] == 1
     assert len(digest["top_items"]) == 1
     assert digest["date"] == "2026-11-24"
     assert digest["since_utc"] == "2026-11-24T00:00:00Z"

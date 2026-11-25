@@ -43,6 +43,10 @@
 | `is_read` | INTEGER | NOT NULL DEFAULT 0 |
 | `is_starred` | INTEGER | NOT NULL DEFAULT 0 |
 | `is_dismissed` | INTEGER | NOT NULL DEFAULT 0（1=用户手动标记「不感兴趣」隐藏，0=正常） |
+| `canonical_url` | TEXT | NOT NULL DEFAULT `''`（归一化链接，用于跨源同链接折叠与缓存键计算；原始 `url` 保持不变） |
+| `canonical_url_version` | INTEGER | NOT NULL DEFAULT 1（URL 归一化规则版本号） |
+| `score_cache_key` | TEXT | NOT NULL DEFAULT `''`（写时复用评分/摘要缓存键，含归一化链接版本、标题与内容哈希、兴趣配置哈希、模型与提示词版本、生成模式） |
+| `score_mode` | TEXT | NOT NULL DEFAULT `'rule'`（`'llm'` \| `'rule'`，标记当前评分摘要来源，避免异常降级结果冒充 LLM 缓存） |
 
 ### 表 3：`mute_rules`（屏蔽词规则）
 | 字段 | 类型 | 约束 / 说明 |
@@ -93,6 +97,7 @@ interface Source {
     - `noise_mode?: "active" | "dismissed" | "muted"`（默认 `"active"`；`"active"` 过滤手动隐藏与命中屏蔽词的条目，但当 `is_starred=true` 时绕过降噪规则确保收藏可找回；`"dismissed"` 仅返回手动隐藏条目；`"muted"` 仅返回未手动隐藏但命中屏蔽词的条目）
     - `sort_by?: "relevance" | "latest"`（默认 `"relevance"`；`"relevance"` 按 `score DESC, COALESCE(published_at, fetched_at) DESC, id DESC`；`"latest"` 按 `COALESCE(published_at, fetched_at) DESC, score DESC, id DESC`）
     - `tag?: string`（可选，按 `tags` 大小写不敏感精确匹配过滤，空白串忽略）
+    - `dedup?: boolean`（默认 `true`；当 `dedup=true` 且 `source_id` 未指定、`noise_mode="active"`、`is_starred` 不为 `true` 时，按非空 `canonical_url` 跨源折叠，返回组内首条作为代表，并填充 `duplicate_count` 与 `related_sources`；`total` 与分页按折叠后的组数计算）
     - `since?: string`（ISO-8601 UTC 时间字符串，过滤 `fetched_at >= since`）
     - `q?: string`（按 `title` / `summary` 模糊搜索）
     - `limit?: number`（默认 50，最大 200）
@@ -105,6 +110,17 @@ interface Source {
 
 `Item` 响应类型（严格可空性）：
 ```ts
+interface RelatedSource {
+  item_id: number;
+  source_id: number;
+  source_name: string;
+  source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
+  source_category: string;
+  url: string;
+  published_at: string | null;
+  fetched_at: string;
+}
+
 interface Item {
   id: number;
   source_id: number;
@@ -115,6 +131,7 @@ interface Item {
   source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
   title: string;
   url: string;
+  canonical_url: string;       // 归一化链接，未归一化时为 ""
   summary: string;             // 非空字符串，无摘要时为 ""
   score: number;               // 1~10
   tags: string[];              // 非空数组，默认 []
@@ -124,6 +141,8 @@ interface Item {
   is_starred: boolean;
   is_dismissed: boolean;
   muted_by: string[];          // 命中的屏蔽词列表，默认 []
+  duplicate_count: number;     // 同链接折叠组内总条数，未折叠时为 1
+  related_sources: RelatedSource[]; // 同链接的其他来源列表，默认 []
 }
 ```
 
@@ -141,7 +160,7 @@ interface Item {
     ```
   - 当已有抓取任务正在执行时，**立即返回** `status: "already_running"`（不排队阻塞）。
 - `GET /api/digest/today`
-  - **统一口径**：按**本机系统时区自然日 00:00:00 对应的 UTC 时间**筛选 `fetched_at >= today_start_utc`，并同步排除已手动隐藏及命中屏蔽词的条目；高分阈值固定为 `score >= 7`；`top_items` 返回最多 20 条高分条目。
+  - **统一口径**：按**本机系统时区自然日 00:00:00 对应的 UTC 时间**筛选 `fetched_at >= today_start_utc`，排除已手动隐藏及命中屏蔽词的条目，并按非空 `canonical_url` 执行跨源同链接折叠（确保同一新闻不重复计入 `total_today`、`high_score_count` 与 `top_items`）；高分阈值固定为 `score >= 7`；`top_items` 返回最多 20 条高分代表条目。
   - 返回：
     ```ts
     interface DigestToday {
@@ -225,11 +244,12 @@ interface MuteRule {
 - `SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]`
 - `CopilotScope = Literal["item", "feed"]`
 - `CollectedItem(BaseModel)`：`fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `published_at: str | None = None`
-- `ItemCreate(BaseModel)`：`source_id: int`, `fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `summary: str = ""`, `score: int = 5`, `tags: list[str] = Field(default_factory=list)`, `published_at: str | None = None`, `fetched_at: str | None = None`
+- `ItemCreate(BaseModel)`：`source_id: int`, `fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `summary: str = ""`, `score: int = 5`, `tags: list[str] = Field(default_factory=list)`, `published_at: str | None = None`, `fetched_at: str | None = None`, `canonical_url: str = ""`, `canonical_url_version: int = 1`, `score_cache_key: str = ""`, `score_mode: Literal["llm", "rule"] = "rule"`
+- `RelatedSource(BaseModel)`（字段同第 2.3 节 `RelatedSource`）
 - `SourceOut(BaseModel)`（字段同第 2.2 节 `Source`）
 - `ItemOut(BaseModel)`（字段同第 2.3 节 `Item`）
 - `CopilotMessage(BaseModel)`、`CopilotChatRequest(BaseModel)`、`CopilotReference(BaseModel)`、`CopilotChatResponse(BaseModel)`（字段同第 2.5 节）
-- `MuteRuleOut(BaseModel)`（字段同第 2.6 节 `MuteRule`）、`NoiseMode = Literal["active", "dismissed", "muted"]`、`ItemSortBy = Literal["relevance", "latest"]`
+- `MuteRuleOut(BaseModel)`（字段同第 2.6 节 `MuteRule`）、`NoiseMode = Literal["active", "dismissed", "muted"]`、`ItemSortBy = Literal["relevance", "latest"]`、`ScoreMode = Literal["llm", "rule"]`
 
 ### 3.2 `backend/app/db.py` 必须导出 `RadarRepository` 类
 - `__init__(self, db_path: str | Path)`
@@ -241,8 +261,9 @@ interface MuteRule {
 - `delete_source(self, source_id: int) -> bool`
 - `update_source_fetch_status(self, source_id: int, fetched_at: str, error: str | None = None) -> None`
 - `get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]`（只读短连接批量查重，分片避免超出 SQLite 参数上限）
+- `find_cached_scoring(self, score_cache_key: str, score_mode: ScoreMode) -> dict | None`（按完整缓存键与模式查找可复用的 `score`/`summary`/`tags`）
 - `insert_items(self, items: list[ItemCreate]) -> int`（返回实际新增条数，使用短事务与锁冲突重试）
-- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, sort_by: ItemSortBy = "relevance", tag: str | None = None, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
+- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, sort_by: ItemSortBy = "relevance", tag: str | None = None, dedup: bool = True, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
 - `list_mute_rules(self) -> list[MuteRuleOut]`
 - `create_mute_rule(self, keyword: str) -> MuteRuleOut`（重复抛出 `ValueError` 或唯一冲突）
 - `delete_mute_rule(self, rule_id: int) -> bool`
@@ -250,6 +271,6 @@ interface MuteRule {
 - `search_context_items(self, *, question: str = "", category: str | None = None, source_id: int | None = None, limit: int = 8) -> list[ItemOut]`
 - `update_item_analysis(self, item_id: int, deep_analysis: str) -> ItemOut | None`
 - `update_item_full_content(self, item_id: int, full_content: str) -> ItemOut | None`
-- `update_item_scoring(self, item_id: int, score: int, summary: str, tags: list[str]) -> ItemOut | None`
+- `update_item_scoring(self, item_id: int, score: int, summary: str, tags: list[str], score_cache_key: str | None = None, score_mode: ScoreMode | None = None) -> ItemOut | None`
 - `update_item_flags(self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None) -> ItemOut | None`
 - `get_today_digest(self, since_utc: str, date_str: str, min_score: int = 7, top_limit: int = 20) -> dict`

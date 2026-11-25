@@ -17,7 +17,12 @@ export interface Source {
   id: number; name: string; category: string; type: SourceType; config: Record<string, unknown>; enabled: boolean
   last_fetched_at: string | null; last_error: string | null; created_at: string
 }
+export interface RelatedSource {
+  item_id: number; source_id: number; source_name: string; source_type: SourceType
+  source_category: string; url: string; published_at: string | null; fetched_at: string
+}
 export interface Item {
+  canonical_url: string; duplicate_count: number; related_sources: RelatedSource[]
   is_dismissed: boolean; muted_by: string[]
   id: number; source_id: number; source_name: string; source_type: SourceType; source_category: string; deep_analysis: string; full_content: string
   title: string; url: string; summary: string; score: number; tags: string[]
@@ -31,6 +36,7 @@ export interface FetchRunResult {
   errors: Array<{ source_id: number; error: string }>
 }
 export interface ItemQuery {
+  dedup?: boolean
   sort_by?: ItemSortBy; tag?: string
   noise_mode?: NoiseMode
   category?: string; source_id?: number; min_score?: number; is_read?: boolean; is_starred?: boolean

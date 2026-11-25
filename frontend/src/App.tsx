@@ -30,6 +30,7 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [sortBy, setSortBy] = useState<ItemSortBy>('relevance')
+  const [dedup, setDedup] = useState(true)
   const [minScore, setMinScore] = useState(0)
   const [timeRange, setTimeRange] = useState<'all' | 'today' | 'week'>('all')
   const [tag, setTag] = useState<string>()
@@ -123,7 +124,7 @@ export default function App() {
 
   // Load items list
   useEffect(() => {
-    const scope = JSON.stringify([view, category, sourceId, query, sortBy, minScore, timeRange, tag])
+    const scope = JSON.stringify([view, category, sourceId, query, sortBy, minScore, timeRange, tag, dedup])
     if (listScopeRef.current !== scope) {
       listScopeRef.current = scope
       selectReader(null)
@@ -133,7 +134,7 @@ export default function App() {
     const version = ++listRequestVersion.current
     const controller = new AbortController()
     const params: ItemQuery = {
-      sort_by: sortBy, tag,
+      sort_by: sortBy, tag, dedup,
       min_score: view === 'today' ? Math.max(7, minScore) : minScore,
       source_id: sourceId,
       category,
@@ -172,7 +173,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [view, sourceId, category, query, page, revision, sortBy, minScore, timeRange, tag])
+  }, [view, sourceId, category, query, page, revision, sortBy, minScore, timeRange, tag, dedup])
 
   const selectedItem = activeItem?.id === selectedItemId ? activeItem : null
 
@@ -388,6 +389,8 @@ export default function App() {
 
         {/* Pane 2: Middle Feed Stream */}
         <FeedList
+          dedup={dedup} onDedupChange={() => changeFilter(() => setDedup(value => !value))}
+          dedupDisabled={sourceId !== undefined || view === 'starred'}
           sortBy={sortBy} onSortChange={value => changeFilter(() => setSortBy(value))}
           minScore={minScore} onScoreChange={value => changeFilter(() => setMinScore(value))}
           timeRange={timeRange} onTimeChange={value => changeFilter(() => setTimeRange(value))}

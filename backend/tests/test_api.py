@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.collectors.base import CANONICAL_URL_VERSION, canonicalize_url, make_fingerprint
 from app.config import settings
 from app.db import RadarRepository
 from app.models import CollectedItem, ItemCreate
@@ -42,6 +43,135 @@ def client(repo):
 
     with TestClient(create_app(repo, seed_defaults=False)) as instance:
         yield instance
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    (" HTTPS://User:Pass@EXAMPLE.COM:443/posts/1///?utm_source=a&fbclid=b#top ",
+     "https://User:Pass@example.com/posts/1"),
+    ("HTTP://EXAMPLE.COM:80", "http://example.com/"),
+    ("https://EXAMPLE.COM:8443/?v=2&id=42&ref=main&page=1&tab=code",
+     "https://example.com:8443/?id=42&page=1&ref=main&tab=code&v=2"),
+    ("http://[2001:DB8::1]:80/", "http://[2001:db8::1]/"),
+    (("https://example.com/?z=&a=2&a=1&gclid=x&mc_cid=x&mc_eid=x&spm=x&ref_src=x"
+      "&ref_url=x&igshid=x&si=x&UTM_medium=x"), "https://example.com/?a=1&a=2&z="),
+    (" mailto:User@EXAMPLE.COM ", "mailto:User@EXAMPLE.COM"),
+    ("", ""),
+    ("https://example.com:bad/a", "https://example.com:bad/a"),
+])
+def test_canonical_urls(url, expected):
+    assert canonicalize_url(url) == expected
+    assert canonicalize_url(expected) == expected
+    assert canonicalize_url("https://example.com/?b=2&a=1") == canonicalize_url(
+        "https://example.com/?a=1&b=2")
+
+
+def test_canonical_migration_is_idempotent(tmp_path):
+    path = tmp_path / "legacy.db"
+    url = "https://EXAMPLE.COM:443/article/?utm_source=rss#top"
+    fingerprint = make_fingerprint("rss", url)
+    with sqlite3.connect(path) as connection:
+        connection.executescript("""
+            CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                type TEXT NOT NULL, config_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+                last_fetched_at TEXT, last_error TEXT, created_at TEXT NOT NULL);
+            INSERT INTO sources VALUES (1,'历史源','rss','{}',1,NULL,NULL,'2026-01-01T00:00:00Z');
+            CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                fingerprint TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+                raw_content TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
+                score INTEGER NOT NULL DEFAULT 5, tags_json TEXT NOT NULL DEFAULT '[]',
+                published_at TEXT, fetched_at TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0, UNIQUE(source_id,fingerprint));
+        """)
+        connection.execute(
+            "INSERT INTO items(source_id,fingerprint,title,url,fetched_at) VALUES (1,?,'历史文章',?,?)",
+            (fingerprint, url, "2026-01-01T00:00:00Z"),
+        )
+    repository = RadarRepository(path)
+    for _ in range(2):
+        repository.init_db(seed_defaults=False)
+        with sqlite3.connect(path) as connection:
+            assert connection.execute(
+                "SELECT url,fingerprint,canonical_url,canonical_url_version,score_mode FROM items"
+            ).fetchone() == (url, fingerprint, "https://example.com/article", 1, "rule")
+            indexes = {row[1] for row in connection.execute("PRAGMA index_list(items)")}
+            assert {"idx_items_canonical_url", "idx_items_score_cache_key"} <= indexes
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE items SET canonical_url='stale',canonical_url_version=0")
+    repository.init_db(seed_defaults=False)
+    assert repository.get_item(1).canonical_url == "https://example.com/article"
+    assert CANONICAL_URL_VERSION == 1
+
+
+def test_cross_source_projection_filters_pagination_and_delete(client, repo):
+    sources = [repo.create_source(str(i), "rss", {}, category="AI" if i < 2 else "技术")
+               for i in range(3)]
+    repo.insert_items([ItemCreate(
+        source_id=source.id, fingerprint=str(i), title=f"文章{i}",
+        url=f"https://example.test/post{'/' if i == 0 else ''}?utm_source={i}",
+        score=8 + i, tags=["AI"] if i != 1 else ["RSS"],
+    ) for i, source in enumerate(sources)])
+    response = client.get("/api/items").json()
+    representative = response["items"][0]
+    assert response["total"] == 1 and representative["duplicate_count"] == 3
+    assert representative["source_id"] == sources[2].id
+    assert [entry["source_id"] for entry in representative["related_sources"]] == [
+        sources[1].id, sources[0].id]
+    assert client.get("/api/items", params={"offset": 1}).json() == {"items": [], "total": 1}
+    raw = client.get("/api/items", params={"dedup": False}).json()
+    assert raw["total"] == 3
+    assert all(item["duplicate_count"] == 1 and item["related_sources"] == []
+               for item in raw["items"])
+    category = client.get("/api/items", params={"category": "AI"}).json()
+    assert category["total"] == 1 and category["items"][0]["duplicate_count"] == 2
+    assert client.get("/api/items", params={"tag": "ai"}).json()["items"][0]["duplicate_count"] == 2
+    for item in raw["items"]:
+        client.patch(f"/api/items/{item['id']}", json={"is_starred": True})
+    assert client.get("/api/items", params={"is_starred": True}).json()["total"] == 3
+    assert client.get("/api/items", params={"source_id": sources[0].id}).json()["items"][0]["duplicate_count"] == 1
+    digest = client.get("/api/digest/today").json()
+    assert digest["total_today"] == digest["high_score_count"] == len(digest["top_items"]) == 1
+    assert client.delete(f"/api/sources/{sources[2].id}").status_code == 200
+    remaining = client.get("/api/items").json()["items"][0]
+    assert remaining["source_id"] == sources[1].id and remaining["duplicate_count"] == 2
+    client.patch(f"/api/items/{remaining['id']}", json={"is_dismissed": True})
+    active = client.get("/api/items").json()["items"][0]
+    assert active["source_id"] == sources[0].id and active["duplicate_count"] == 1
+    hidden = client.get("/api/items", params={"noise_mode": "dismissed"}).json()["items"][0]
+    assert hidden["duplicate_count"] == 1 and hidden["related_sources"] == []
+
+
+def test_fold_after_noise_filter_and_before_pagination(client, repo):
+    source = repo.create_source("测试源", "rss", {})
+    for i, (title, url, score) in enumerate([
+        ("屏蔽", "https://example.test/shared", 10),
+        ("普通", "https://example.test/shared", 8),
+        ("另文", "https://example.test/other", 7),
+        ("空链接一", "", 6), ("空链接二", "", 5),
+    ]):
+        repo.insert_items([ItemCreate(source_id=source.id, fingerprint=str(i), title=title,
+                                      url=url, score=score)])
+    repo.create_mute_rule("屏蔽")
+    page = client.get("/api/items", params={"limit": 1, "offset": 1}).json()
+    assert page["total"] == 4 and page["items"][0]["title"] == "另文"
+    muted = client.get("/api/items", params={"noise_mode": "muted"}).json()["items"][0]
+    assert muted["title"] == "屏蔽" and muted["duplicate_count"] == 1
+
+
+def test_resummarize_updates_cache_metadata(client, repo, monkeypatch):
+    from app.services.scorer import ScoreResult, build_score_cache_key
+
+    source = repo.create_source("源", "rss", {})
+    repo.insert_items([ItemCreate(source_id=source.id, fingerprint="a", title="标题",
+                                  raw_content="正文", url="https://example.test/a", score=8)])
+    monkeypatch.setattr(settings, "llm_api_key", "test")
+    monkeypatch.setattr("app.api.routes.score_and_summarize", AsyncMock(
+        return_value=ScoreResult(score=9, summary="新摘要", tags=["AI"], mode="llm")))
+    assert client.post("/api/items/resummarize").json() == {"updated": 1, "failed": 0}
+    key = build_score_cache_key("https://example.test/a", "标题", "正文", ["Python", "AI"],
+                                model=settings.llm_model, expected_mode="llm")
+    assert repo.find_cached_scoring(key, "llm") == {
+        "score": 9, "summary": "新摘要", "tags": ["AI"], "score_mode": "llm"}
 
 
 def test_health_cors_and_source_lifecycle(client):
@@ -118,6 +248,9 @@ def test_items_contract_filters_flags_and_cascade(client, repo):
     ]
     item = response["items"][0]
     assert set(item) == {
+        "canonical_url",
+        "duplicate_count",
+        "related_sources",
         "is_dismissed",
         "muted_by",
         "id",
@@ -443,7 +576,7 @@ async def test_scoring_concurrency_and_no_write_transaction(repo, monkeypatch):
     active = peak = 0
 
     async def fetch(config):
-        return [CollectedItem(fingerprint=str(i), title="Python", url="") for i in range(8)]
+        return [CollectedItem(fingerprint=str(i), title=f"Python {i}", url="") for i in range(8)]
 
     async def score(*args):
         nonlocal active, peak
@@ -992,7 +1125,7 @@ def test_mute_rules_lifecycle(client):
 def test_noise_filtering_pagination_recovery_and_digest(client, repo):
     source = repo.create_source("noise", "rss", {})
     repo.insert_items([ItemCreate(source_id=source.id, fingerprint=str(i), title=title,
-                                 url="https://example.test", score=8,
+                                 url=f"https://example.test/{i}", score=8,
                                  raw_content="AI", summary="AI")
                        for i, title in enumerate(["AI news", "hidden AI", "email", "rail", "clean"])])
     all_items = client.get("/api/items").json()["items"]

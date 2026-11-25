@@ -7,11 +7,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.collectors.base import CANONICAL_URL_VERSION, canonicalize_url
 from app.collectors.registry import get_collector
 from app.config import settings
 from app.db import RadarRepository
 from app.models import CollectedItem, ItemCreate, SourceOut
-from app.services.scorer import score_and_summarize
+from app.services.scorer import ScoreResult, build_score_cache_key, score_and_summarize
 
 SOURCE_TIMEOUT = 30.0
 BATCH_TIMEOUT = 90.0
@@ -46,14 +47,31 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
         source_slots = asyncio.Semaphore(SOURCE_CONCURRENCY)
         scoring_slots = asyncio.Semaphore(3)
         pending = {source.id: source for source in sources}
+        inflight_scores: dict[str, asyncio.Task[ScoreResult]] = {}
+        expected_mode = "llm" if settings.llm_api_key.strip() else "rule"
+
+        async def resolve_score(cache_key: str, item: CollectedItem) -> ScoreResult:
+            cached = repo.find_cached_scoring(cache_key, expected_mode)
+            if cached is not None:
+                return ScoreResult(**cached, mode=cached["score_mode"])
+            async with scoring_slots:
+                return await score_and_summarize(item.title, item.raw_content, keywords)
 
         async def prepare(source: SourceOut, item: CollectedItem, fetched_at: str) -> ItemCreate:
-            async with scoring_slots:
-                score = await score_and_summarize(item.title, item.raw_content, keywords)
+            canonical_url = canonicalize_url(item.url)
+            cache_key = build_score_cache_key(
+                canonical_url, item.title, item.raw_content, keywords,
+                model=settings.llm_model, expected_mode=expected_mode,
+            )
+            if cache_key not in inflight_scores:
+                inflight_scores[cache_key] = asyncio.create_task(resolve_score(cache_key, item))
+            score = await asyncio.shield(inflight_scores[cache_key])
             return ItemCreate(
+                canonical_url=canonical_url, canonical_url_version=CANONICAL_URL_VERSION,
+                score_cache_key=cache_key, score_mode=score.mode,
                 source_id=source.id,
                 **item.model_dump(),
-                **score.model_dump(),
+                **score.model_dump(exclude={"mode"}),
                 fetched_at=fetched_at,
             )
 
@@ -107,4 +125,9 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
             for source in pending.values():
                 record_error(source, f"Batch timeout ({BATCH_TIMEOUT:g}s)")
                 result.sources_processed += 1
+        finally:
+            for task in inflight_scores.values():
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*inflight_scores.values(), return_exceptions=True)
         return result

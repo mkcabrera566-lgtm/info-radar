@@ -10,12 +10,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
 
+from app.collectors.base import CANONICAL_URL_VERSION, canonicalize_url
 from app.models import (
     ItemCreate,
     ItemOut,
     ItemSortBy,
     MuteRuleOut,
     NoiseMode,
+    RelatedSource,
+    ScoreMode,
     SourceOut,
     SourceType,
 )
@@ -155,6 +158,10 @@ class RadarRepository:
                 ("items", "full_content", "TEXT NOT NULL DEFAULT ''"),
                 ("items", "is_dismissed", "INTEGER NOT NULL DEFAULT 0"),
                 ("items", "deep_analysis", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "canonical_url", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "canonical_url_version", "INTEGER NOT NULL DEFAULT 1"),
+                ("items", "score_cache_key", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "score_mode", "TEXT NOT NULL DEFAULT 'rule'"),
             ):
                 columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
@@ -163,6 +170,16 @@ class RadarRepository:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL,
                 normalized_keyword TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_items_fetched ON items(fetched_at)")
+            for column in ("canonical_url", "score_cache_key"):
+                connection.execute(f"CREATE INDEX IF NOT EXISTS idx_items_{column} ON items({column})")
+            rows = connection.execute(
+                "SELECT id, url FROM items WHERE canonical_url='' OR canonical_url_version<?",
+                (CANONICAL_URL_VERSION,),
+            ).fetchall()
+            connection.executemany(
+                "UPDATE items SET canonical_url=?, canonical_url_version=? WHERE id=?",
+                [(canonicalize_url(row["url"]), CANONICAL_URL_VERSION, row["id"]) for row in rows],
+            )
             if seed_defaults and not connection.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
                 for name, kind, config in [
                     ("Hacker News Top", "hackernews", {"limit": 30}),
@@ -301,6 +318,39 @@ class RadarRepository:
                 existing.update(row["fingerprint"] for row in rows)
         return existing
 
+    def find_cached_scoring(self, score_cache_key: str, score_mode: ScoreMode) -> dict | None:
+        if not score_cache_key:
+            return None
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT score, summary, tags_json, score_mode FROM items "
+                "WHERE score_cache_key=? AND score_mode=? ORDER BY fetched_at DESC, id DESC LIMIT 1",
+                (score_cache_key, score_mode),
+            ).fetchone()
+            return ({"score": row["score"], "summary": row["summary"],
+                     "tags": json.loads(row["tags_json"]), "score_mode": row["score_mode"]}
+                    if row else None)
+
+    @staticmethod
+    def _fold_items(items: list[ItemOut]) -> list[ItemOut]:
+        representatives: dict[str, ItemOut] = {}
+        folded = []
+        for item in items:
+            representative = representatives.get(item.canonical_url) if item.canonical_url else None
+            if representative is None:
+                folded.append(item)
+                if item.canonical_url:
+                    representatives[item.canonical_url] = item
+            else:
+                representative.duplicate_count += 1
+                representative.related_sources.append(RelatedSource(
+                    item_id=item.id, **item.model_dump(include={
+                        "source_id", "source_name", "source_type", "source_category",
+                        "url", "published_at", "fetched_at",
+                    }),
+                ))
+        return folded
+
     def insert_items(self, items: list[ItemCreate]) -> int:
         if not items:
             return 0
@@ -317,6 +367,10 @@ class RadarRepository:
                 json.dumps(item.tags, ensure_ascii=False),
                 _utc(item.published_at) if item.published_at else None,
                 _utc(item.fetched_at),
+                item.canonical_url or canonicalize_url(item.url),
+                item.canonical_url_version if item.canonical_url else CANONICAL_URL_VERSION,
+                item.score_cache_key,
+                item.score_mode,
             )
             for item in items
         ]
@@ -326,7 +380,8 @@ class RadarRepository:
             connection.executemany(
                 """INSERT INTO items
                 (source_id,fingerprint,title,url,raw_content,summary,score,tags_json,
-                 published_at,fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?)
+                 published_at,fetched_at,canonical_url,canonical_url_version,score_cache_key,score_mode)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(source_id,fingerprint) DO NOTHING""",
                 rows,
             )
@@ -342,6 +397,7 @@ class RadarRepository:
         score_order: bool = False,
         sort_by: ItemSortBy = "relevance",
         tag: str | None = None,
+        dedup: bool = True,
         min_score: int = 0,
         is_read: bool | None = None,
         is_starred: bool | None = None,
@@ -389,6 +445,8 @@ class RadarRepository:
             norm_tag = (tag or "").strip().casefold()
             if norm_tag:
                 items = [item for item in items if any(t.strip().casefold() == norm_tag for t in item.tags)]
+            if dedup and source_id is None and noise_mode == "active" and is_starred is not True:
+                items = self._fold_items(items)
             offset = max(0, offset)
             return items[offset:offset + max(0, min(limit, 200))], len(items)
 
@@ -447,11 +505,17 @@ class RadarRepository:
         return self._update_item(item_id, {"deep_analysis": deep_analysis})
 
     def update_item_scoring(
-        self, item_id: int, score: int, summary: str, tags: list[str]
+        self, item_id: int, score: int, summary: str, tags: list[str],
+        score_cache_key: str | None = None, score_mode: ScoreMode | None = None,
     ) -> ItemOut | None:
-        return self._update_item(item_id, {
+        fields = {
             "score": score, "summary": summary, "tags_json": json.dumps(tags, ensure_ascii=False)
-        })
+        }
+        if score_cache_key is not None:
+            fields["score_cache_key"] = score_cache_key
+        if score_mode is not None:
+            fields["score_mode"] = score_mode
+        return self._update_item(item_id, fields)
 
     def update_item_flags(
         self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None,
@@ -485,6 +549,7 @@ class RadarRepository:
                 ITEM_SELECT + " WHERE i.fetched_at>=?" + ITEM_ORDER, (since,)
             )]
             items = [item for item in items if not item.is_dismissed and not item.muted_by]
+            items = self._fold_items(items)
             high = [item for item in items if item.score >= min_score]
             return {
                 "date": date_str, "since_utc": since_utc,

@@ -1,14 +1,32 @@
 """OpenAI-compatible JSON scoring with a deterministic offline fallback."""
 
+import hashlib
 import json
 import logging
 
 import httpx
 from pydantic import BaseModel, Field
 
+from app.collectors.base import CANONICAL_URL_VERSION
 from app.config import settings
+from app.models import ScoreMode
 
 logger = logging.getLogger(__name__)
+SCORE_PROMPT_VERSION = "v1"
+
+
+def build_score_cache_key(
+    canonical_url: str, title: str, raw_content: str, keywords: list[str], *,
+    model: str, expected_mode: ScoreMode,
+) -> str:
+    def digest(value):
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    normalized = sorted({word.strip().casefold() for word in keywords if word.strip()})
+    payload = [canonical_url, CANONICAL_URL_VERSION, digest(title.strip()),
+               digest(raw_content.strip()), digest(json.dumps(normalized, ensure_ascii=False)),
+               model if expected_mode == "llm" else "rule", SCORE_PROMPT_VERSION, expected_mode]
+    return digest(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
 class AnalysisError(RuntimeError):
@@ -16,6 +34,7 @@ class AnalysisError(RuntimeError):
 
 
 class ScoreResult(BaseModel):
+    mode: ScoreMode = "rule"
     score: int = Field(ge=1, le=10, strict=True)
     summary: str
     tags: list[str]
@@ -67,7 +86,7 @@ async def score_and_summarize(title: str, raw_content: str, keywords: list[str])
                 )
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
-                return ScoreResult.model_validate_json(content)
+                return ScoreResult.model_validate_json(content).model_copy(update={"mode": "llm"})
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             logger.warning("LLM scoring failed; using keyword rules")
     return _rule_score(title, raw_content, keywords)

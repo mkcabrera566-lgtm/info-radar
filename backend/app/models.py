@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]
+ScoreMode = Literal["llm", "rule"]
 CopilotScope = Literal["item", "feed"]
 
 
@@ -60,6 +61,10 @@ class CollectedItem(BaseModel):
 
 
 class ItemCreate(BaseModel):
+    canonical_url: str = ""
+    canonical_url_version: int = 1
+    score_cache_key: str = ""
+    score_mode: ScoreMode = "rule"
     source_id: int
     fingerprint: str
     title: str
@@ -84,7 +89,21 @@ class SourceOut(BaseModel):
     category: str = "未分类"
 
 
+class RelatedSource(BaseModel):
+    item_id: int
+    source_id: int
+    source_name: str
+    source_type: SourceType
+    source_category: str
+    url: str
+    published_at: str | None
+    fetched_at: str
+
+
 class ItemOut(BaseModel):
+    canonical_url: str = ""
+    duplicate_count: int = 1
+    related_sources: list[RelatedSource] = Field(default_factory=list)
     is_dismissed: bool = False
     muted_by: list[str] = Field(default_factory=list)
     id: int

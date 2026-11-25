@@ -273,6 +273,17 @@ export default function ReaderPane({
               </div> : <p className="mt-3 text-[13px] leading-relaxed text-[#444746]">按需载入网页正文，在这里精读，并为 AI 解读与伴读补全上下文。快捷键 F 抓取或展开全文。</p>}
             </section>
             {/* Link Preview Box */}
+            {selectedItem.related_sources.length > 0 && <section className="mt-5 rounded-2xl bg-[#f0f4f9] p-4">
+              <h3 className="text-[13px] font-semibold text-[#1f1f1f]">同时被以下来源收录（{selectedItem.related_sources.length}）</h3>
+              <ul className="mt-3 space-y-2 text-[12px] text-[#444746]">
+                {selectedItem.related_sources.map(source => <li key={source.item_id} className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{source.source_name}</span>
+                  <span className="rounded-full bg-[#d3e3fd] px-2 py-0.5">{sourceTypeLabel(source.source_type)}</span>
+                  <span>{relativeTime(source.published_at ?? source.fetched_at)}</span>
+                  {/^https?:\/\//i.test(source.url) && <a href={source.url} target="_blank" rel="noopener noreferrer" className="text-[#0b57d0] hover:underline">原文 ↗</a>}
+                </li>)}
+              </ul>
+            </section>}
             {/^https?:\/\//i.test(selectedItem.url) && (
               <a
                 href={selectedItem.url}
