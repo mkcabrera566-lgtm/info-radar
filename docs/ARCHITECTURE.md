@@ -17,8 +17,12 @@
 | `type` | TEXT | NOT NULL，枚举：`rss` \| `github_releases` \| `hackernews` \| `github_trending` |
 | `config_json` | TEXT | NOT NULL，JSON 字符串 |
 | `enabled` | INTEGER | NOT NULL DEFAULT 1（1=启用，0=停用） |
-| `last_fetched_at` | TEXT | ISO-8601 UTC 字符串，**可为 NULL** |
+| `last_fetched_at` | TEXT | ISO-8601 UTC 字符串（最近一次抓取尝试时间），**可为 NULL** |
+| `last_success_at` | TEXT | ISO-8601 UTC 字符串（最近一次成功抓取时间，失败时不覆盖），**可为 NULL** |
 | `last_error` | TEXT | 最近一次抓取错误，**可为 NULL** |
+| `consecutive_failures` | INTEGER | NOT NULL DEFAULT 0（连续失败次数，成功归零） |
+| `next_retry_at` | TEXT | ISO-8601 UTC 字符串（失败退避截止时间，成功归 NULL），**可为 NULL** |
+| `last_new_items_at` | TEXT | ISO-8601 UTC 字符串（最近一次实际入库新条目的时间），**可为 NULL** |
 | `created_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
 | `category` | TEXT | NOT NULL DEFAULT `'未分类'`，信息源所属领域分组 |
 
@@ -70,9 +74,15 @@
 - `POST /api/sources` → 请求体 `{"name": string, "type": "rss" | "github_releases" | "hackernews" | "github_trending", "config": Record<string, unknown>, "enabled"?: boolean, "category"?: string}`，返回 `201 Created` 与 `Source`
 - `PATCH /api/sources/{id}` → 请求体 `{"name"?: string, "config"?: Record<string, unknown>, "enabled"?: boolean, "category"?: string}`，返回 `Source`
 - `DELETE /api/sources/{id}` → 返回 `{"deleted": true}`
+- `GET /api/sources/export/opml` → 导出所有 `type="rss"` 信息源的 OPML 2.0 XML（`Content-Type: application/xml; charset=utf-8`，按 `category` 分组）
+- `POST /api/sources/import/opml` → 请求体 `{"opml": string}`，幂等导入 RSS 源（按归一化 URL 去重跳过），返回 `ImportSourcesResult`
+- `GET /api/sources/export/json` → 导出全部类型信息源配置 JSON：`{"version": 1, "exported_at": string, "sources": Array<{name, type, category, config, enabled}>}`
+- `POST /api/sources/import/json` → 请求体 `{"sources": Array<{name, type, category?, config, enabled?}>}`，幂等导入全部类型信息源，返回 `ImportSourcesResult`
 
 `Source` 响应类型（严格可空性）：
 ```ts
+type SourceHealthStatus = "healthy" | "error" | "stale" | "disabled" | "never_fetched";
+
 interface Source {
   id: number;
   name: string;
@@ -81,8 +91,19 @@ interface Source {
   config: Record<string, unknown>;
   enabled: boolean;
   last_fetched_at: string | null;
+  last_success_at: string | null;
   last_error: string | null;
+  consecutive_failures: number;
+  next_retry_at: string | null;
+  last_new_items_at: string | null;
+  health_status: SourceHealthStatus;
   created_at: string;
+}
+
+interface ImportSourcesResult {
+  imported: number;
+  skipped: number;
+  errors: string[];
 }
 ```
 
@@ -242,6 +263,7 @@ interface MuteRule {
 
 ### 3.1 `backend/app/models.py` 必须导出
 - `SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]`
+- `SourceHealthStatus = Literal["healthy", "error", "stale", "disabled", "never_fetched"]`
 - `CopilotScope = Literal["item", "feed"]`
 - `CollectedItem(BaseModel)`：`fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `published_at: str | None = None`
 - `ItemCreate(BaseModel)`：`source_id: int`, `fingerprint: str`, `title: str`, `url: str`, `raw_content: str = ""`, `summary: str = ""`, `score: int = 5`, `tags: list[str] = Field(default_factory=list)`, `published_at: str | None = None`, `fetched_at: str | None = None`, `canonical_url: str = ""`, `canonical_url_version: int = 1`, `score_cache_key: str = ""`, `score_mode: Literal["llm", "rule"] = "rule"`
@@ -259,7 +281,7 @@ interface MuteRule {
 - `create_source(self, name: str, source_type: SourceType, config: dict, enabled: bool = True, category: str = "未分类") -> SourceOut`
 - `update_source(self, source_id: int, name: str | None = None, config: dict | None = None, enabled: bool | None = None, category: str | None = None) -> SourceOut | None`
 - `delete_source(self, source_id: int) -> bool`
-- `update_source_fetch_status(self, source_id: int, fetched_at: str, error: str | None = None) -> None`
+- `update_source_fetch_status(self, source_id: int, fetched_at: str, error: str | None = None, *, new_items_count: int = 0) -> None`（失败时递增 `consecutive_failures`、计算指数退避 `next_retry_at` 且不覆盖 `last_success_at`；成功时归零并更新 `last_success_at`，`new_items_count > 0` 时更新 `last_new_items_at`）
 - `get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]`（只读短连接批量查重，分片避免超出 SQLite 参数上限）
 - `find_cached_scoring(self, score_cache_key: str, score_mode: ScoreMode) -> dict | None`（按完整缓存键与模式查找可复用的 `score`/`summary`/`tags`）
 - `insert_items(self, items: list[ItemCreate]) -> int`（返回实际新增条数，使用短事务与锁冲突重试）

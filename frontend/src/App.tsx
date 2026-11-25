@@ -8,6 +8,7 @@ import FeedList from './components/FeedList'
 import ReaderPane from './components/ReaderPane'
 import FilterDrawer from './components/FilterDrawer'
 import SourceModal from './components/SourceModal'
+import SourceImportExportModal from './components/SourceImportExportModal'
 
 export default function App() {
   const [filterOpen, setFilterOpen] = useState(false)
@@ -44,6 +45,8 @@ export default function App() {
   const [fetching, setFetching] = useState(false)
   const [toast, setToast] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
+  const [editingSource, setEditingSource] = useState<Source | null>(null)
+  const [sourceIoOpen, setSourceIoOpen] = useState(false)
   const [pending, setPending] = useState<Set<string>>(new Set())
   const locks = useRef(new Set<string>())
   const [expandedItemId, setExpandedItemId] = useState<number | null>(null)
@@ -267,7 +270,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (modalOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+      if (modalOpen || sourceIoOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       const target = event.target as HTMLElement | null
       if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')) return
       if (event.key.toLowerCase() === 'x' && selectedItem) { event.preventDefault(); void handleUpdateItem(selectedItem, { is_dismissed: true }); return }
@@ -371,6 +374,9 @@ export default function App() {
       <div className="flex min-h-0 flex-1 gap-3 px-4 pb-4">
         {/* Pane 1: Left Navigation & Sources Rail */}
         <SourceSidebar
+          onEdit={source => { setEditingSource(source); setModalOpen(true) }}
+          onImportExport={() => setSourceIoOpen(true)}
+          setToast={setToast}
           sources={sources}
           digest={digest}
           category={category}
@@ -384,7 +390,7 @@ export default function App() {
           enabledCount={enabledCount}
           view={view}
           setView={setView}
-          setModalOpen={setModalOpen}
+          setModalOpen={open => { setEditingSource(null); setModalOpen(open) }}
         />
 
         {/* Pane 2: Middle Feed Stream */}
@@ -474,14 +480,16 @@ export default function App() {
 
       {modalOpen && (
         <SourceModal
+          source={editingSource}
           onClose={() => setModalOpen(false)}
           onCreated={() => {
             setModalOpen(false)
             refresh()
-            setToast('信息源已添加')
+            setToast(editingSource ? '信息源已更新' : '信息源已添加')
           }}
         />
       )}
+      {sourceIoOpen && <SourceImportExportModal onClose={() => setSourceIoOpen(false)} onImported={refresh} />}
     </div>
   )
 }

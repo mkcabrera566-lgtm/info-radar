@@ -3,6 +3,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]
+SourceHealthStatus = Literal["healthy", "error", "stale", "disabled", "never_fetched"]
+
+
+class ImportSourcesResult(BaseModel):
+    imported: int
+    skipped: int
+    errors: list[str] = Field(default_factory=list)
+
+
 ScoreMode = Literal["llm", "rule"]
 CopilotScope = Literal["item", "feed"]
 
@@ -78,6 +87,11 @@ class ItemCreate(BaseModel):
 
 
 class SourceOut(BaseModel):
+    last_success_at: str | None = None
+    consecutive_failures: int = 0
+    next_retry_at: str | None = None
+    last_new_items_at: str | None = None
+    health_status: SourceHealthStatus = "healthy"
     id: int
     name: str
     type: SourceType

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -10,6 +11,45 @@ from app.db import RadarRepository
 from app.models import CollectedItem
 from app.services import pipeline, scorer
 from app.services.scorer import build_score_cache_key
+
+
+async def test_failure_backoff_and_manual_recovery(setup_pipeline, monkeypatch):
+    repo, _, _ = setup_pipeline
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    source = repo.create_source("恢复测试", "rss", {"url": "https://example.test/a"})
+    success_at = datetime.now(UTC).isoformat()
+    repo.update_source_fetch_status(source.id, success_at)
+    monkeypatch.setattr(pipeline, "get_collector", lambda _: type(
+        "Collector", (), {"fetch": AsyncMock(side_effect=RuntimeError("离线失败"))})())
+    result = await pipeline.run_fetch(repo, source.id)
+    failed = repo.get_source(source.id)
+    assert len(result.errors) == 1
+    assert datetime.fromisoformat(failed.last_success_at) == datetime.fromisoformat(success_at)
+    assert failed.consecutive_failures == 1 and failed.health_status == "error"
+    assert datetime.fromisoformat(failed.next_retry_at) - datetime.fromisoformat(
+        failed.last_fetched_at) == timedelta(minutes=15)
+    assert (await pipeline.run_fetch(repo)).sources_processed == 0
+    monkeypatch.setattr(pipeline, "get_collector", lambda _: type(
+        "Collector", (), {"fetch": AsyncMock(return_value=[CollectedItem(
+            fingerprint="new", title="AI", url="https://example.test/new")])})())
+    result = await pipeline.run_fetch(repo, source.id)
+    recovered = repo.get_source(source.id)
+    assert result.sources_processed == result.new_items == 1
+    assert recovered.consecutive_failures == 0 and recovered.next_retry_at is None
+    assert recovered.health_status == "healthy"
+    assert recovered.last_new_items_at == recovered.last_success_at
+    assert (await pipeline.run_fetch(repo, source.id)).new_items == 0
+    assert repo.get_source(source.id).last_new_items_at == recovered.last_new_items_at
+
+
+async def test_expired_backoff_is_automatically_retried(setup_pipeline):
+    repo, _, _ = setup_pipeline
+    source = repo.create_source("到期恢复", "rss", {"url": "https://example.test/a"})
+    repo.update_source_fetch_status(source.id,
+                                    (datetime.now(UTC) - timedelta(hours=1)).isoformat(), "失败")
+    result = await pipeline.run_fetch(repo)
+    assert result.sources_processed == result.new_items == 1
+    assert repo.get_source(source.id).health_status == "healthy"
 
 
 @pytest.fixture

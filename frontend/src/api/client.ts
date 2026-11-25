@@ -2,6 +2,9 @@ export type ItemSortBy = 'relevance' | 'latest'
 export type NoiseMode = 'active' | 'dismissed' | 'muted'
 export interface MuteRule { id: number; keyword: string; created_at: string }
 export type SourceType = 'rss' | 'github_releases' | 'hackernews' | 'github_trending'
+export type SourceHealthStatus = 'healthy' | 'error' | 'stale' | 'disabled' | 'never_fetched'
+export interface ImportSourcesResult { imported: number; skipped: number; errors: string[] }
+export interface SourcesExport { version: number; exported_at: string; sources: SourceCreate[] }
 export type CopilotScope = 'item' | 'feed'
 export interface CopilotMessage { role: 'user' | 'assistant'; content: string }
 export interface CopilotReference {
@@ -14,6 +17,8 @@ export interface CopilotChatResponse {
   answer: string; scope: CopilotScope; mode: 'llm' | 'fallback'; references: CopilotReference[]
 }
 export interface Source {
+  last_success_at: string | null; consecutive_failures: number; next_retry_at: string | null
+  last_new_items_at: string | null; health_status: SourceHealthStatus
   id: number; name: string; category: string; type: SourceType; config: Record<string, unknown>; enabled: boolean
   last_fetched_at: string | null; last_error: string | null; created_at: string
 }
@@ -44,15 +49,19 @@ export interface ItemQuery {
 }
 export interface SourceCreate { category?: string; name: string; type: SourceType; config: Record<string, unknown>; enabled?: boolean }
 const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api').replace(/\/$/, '')
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, text = false): Promise<T> {
   const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     throw new Error(typeof body?.detail === 'string' ? body.detail : `请求失败（${response.status}），请稍后重试`)
   }
-  return response.json() as Promise<T>
+  return (text ? response.text() : response.json()) as Promise<T>
 }
 export const api = {
+  exportOpml: () => request<string>('/sources/export/opml', undefined, true),
+  importOpml: (opml: string) => request<ImportSourcesResult>('/sources/import/opml', { method: 'POST', body: JSON.stringify({ opml }) }),
+  exportSourcesJson: () => request<SourcesExport>('/sources/export/json'),
+  importSourcesJson: (sources: SourceCreate[]) => request<ImportSourcesResult>('/sources/import/json', { method: 'POST', body: JSON.stringify({ sources }) }),
   muteRules: () => request<MuteRule[]>('/mute-rules'),
   createMuteRule: (keyword: string) => request<MuteRule>('/mute-rules', { method: 'POST', body: JSON.stringify({ keyword }) }),
   deleteMuteRule: (id: number) => request<{ deleted: true }>(`/mute-rules/${id}`, { method: 'DELETE' }),

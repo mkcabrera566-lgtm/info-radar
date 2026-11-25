@@ -6,7 +6,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypeVar
 
@@ -94,6 +94,20 @@ class RadarRepository:
     def _source(row: sqlite3.Row) -> SourceOut:
         data = dict(row)
         data["config"] = json.loads(data.pop("config_json"))
+        if not data["enabled"]:
+            status = "disabled"
+        elif data.get("consecutive_failures", 0) > 0 or data["last_error"]:
+            status = "error"
+        elif data["last_fetched_at"] is None:
+            status = "never_fetched"
+        else:
+            stale_since = data.get("last_new_items_at") or (
+                data["created_at"] if data.get("last_success_at") else None
+            )
+            status = "stale" if stale_since and (
+                datetime.now(UTC) - datetime.fromisoformat(_utc(stale_since))
+            ) > timedelta(days=14) else "healthy"
+        data["health_status"] = status
         return SourceOut(**data)
 
     @staticmethod
@@ -116,6 +130,10 @@ class RadarRepository:
                 enabled INTEGER NOT NULL DEFAULT 1,
                 last_fetched_at TEXT,
                 last_error TEXT,
+                last_success_at TEXT,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                next_retry_at TEXT,
+                last_new_items_at TEXT,
                 created_at TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT '未分类')"""
             connection.execute(source_schema)
@@ -154,6 +172,10 @@ class RadarRepository:
                 is_starred INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source_id, fingerprint))""")
             for table, column, definition in (
+                ("sources", "last_success_at", "TEXT"),
+                ("sources", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
+                ("sources", "next_retry_at", "TEXT"),
+                ("sources", "last_new_items_at", "TEXT"),
                 ("sources", "category", "TEXT NOT NULL DEFAULT '未分类'"),
                 ("items", "full_content", "TEXT NOT NULL DEFAULT ''"),
                 ("items", "is_dismissed", "INTEGER NOT NULL DEFAULT 0"),
@@ -166,6 +188,11 @@ class RadarRepository:
                 columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            connection.execute("""UPDATE sources SET last_success_at=last_fetched_at
+                WHERE last_success_at IS NULL AND last_fetched_at IS NOT NULL
+                AND last_error IS NULL""")
+            connection.execute("""UPDATE sources SET consecutive_failures=1
+                WHERE last_error IS NOT NULL AND consecutive_failures=0""")
             connection.execute("""CREATE TABLE IF NOT EXISTS mute_rules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL,
                 normalized_keyword TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
@@ -292,15 +319,31 @@ class RadarRepository:
         )
 
     def update_source_fetch_status(
-        self, source_id: int, fetched_at: str, error: str | None = None
+        self, source_id: int, fetched_at: str, error: str | None = None,
+        *, new_items_count: int = 0,
     ) -> None:
         fetched_at = _utc(fetched_at)
-        self._write(
-            lambda connection: connection.execute(
-                "UPDATE sources SET last_fetched_at=?,last_error=? WHERE id=?",
-                (fetched_at, error, source_id),
-            )
-        )
+        def update(connection):
+            if error is None:
+                connection.execute("""UPDATE sources SET last_fetched_at=?,last_success_at=?,
+                    last_error=NULL,consecutive_failures=0,next_retry_at=NULL,
+                    last_new_items_at=CASE WHEN ? > 0 THEN ? ELSE last_new_items_at END
+                    WHERE id=?""", (fetched_at, fetched_at, new_items_count, fetched_at, source_id))
+            else:
+                row = connection.execute(
+                    "SELECT consecutive_failures FROM sources WHERE id=?", (source_id,)
+                ).fetchone()
+                if row is None:
+                    return
+                failures = row[0] + 1
+                minutes = min(360, 15 * 2 ** min(failures - 1, 5))
+                next_retry = _utc((datetime.fromisoformat(fetched_at) +
+                                   timedelta(minutes=minutes)).isoformat())
+                connection.execute("""UPDATE sources SET last_fetched_at=?,last_error=?,
+                    consecutive_failures=?,next_retry_at=? WHERE id=?""",
+                                   (fetched_at, error, failures, next_retry, source_id))
+
+        self._write(update)
 
     def get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]:
         if not fingerprints:

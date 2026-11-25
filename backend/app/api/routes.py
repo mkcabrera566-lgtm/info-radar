@@ -1,9 +1,11 @@
 import asyncio
+import re
 from datetime import UTC, datetime, time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from fastapi.responses import Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.collectors.base import canonicalize_url
 from app.config import settings
@@ -12,6 +14,7 @@ from app.models import (
     CopilotChatRequest,
     CopilotChatResponse,
     CopilotReference,
+    ImportSourcesResult,
     ItemOut,
     ItemSortBy,
     MuteRuleOut,
@@ -27,6 +30,13 @@ from app.services.scorer import (
     analyze_item,
     build_score_cache_key,
     score_and_summarize,
+)
+from app.services.source_io import (
+    export_opml,
+    export_sources_json,
+    parse_opml,
+    source_dedup_key,
+    valid_http_url,
 )
 
 router = APIRouter(prefix="/api")
@@ -124,6 +134,89 @@ def list_sources(repo: Repository):
 @router.post("/sources", status_code=201, response_model=SourceOut)
 def create_source(body: SourceCreate, repo: Repository):
     return repo.create_source(body.name, body.type, body.config, body.enabled, body.category)
+
+
+class SourceImportItem(SourceCreate):
+    @model_validator(mode="after")
+    def validate_config(self):
+        if not self.name.strip():
+            raise ValueError("信息源名称不能为空")
+        if self.type == "rss" and not valid_http_url(str(self.config.get("url", ""))):
+            raise ValueError("RSS 订阅地址必须为有效 http(s) URL")
+        if self.type == "github_releases" and not re.fullmatch(
+            r"[\w.-]+/[\w.-]+", str(self.config.get("repo", "")).strip(), re.ASCII,
+        ):
+            raise ValueError("GitHub 仓库格式应为 owner/repo")
+        for key in (
+            ["days", "limit"] if self.type == "github_trending"
+            else ["limit"] if self.type == "hackernews" else []
+        ):
+            if key not in self.config:
+                continue
+            value = self.config[key]
+            if isinstance(value, bool) or not isinstance(value, (str, int)):
+                raise ValueError(f"{key} 必须为整数")  # noqa: TRY004 - Pydantic validation error
+            int(value)
+        return self
+
+
+class OpmlImportRequest(BaseModel):
+    opml: str
+
+
+class JsonImportRequest(BaseModel):
+    # Validate each item separately so a malformed record does not discard valid ones.
+    sources: list[object]
+
+
+def _import_sources(items: list, repo: RadarRepository, errors=None) -> ImportSourcesResult:
+    result = ImportSourcesResult(imported=0, skipped=0, errors=list(errors or []))
+    keys = set()
+    for source in repo.list_sources():
+        try:
+            keys.add(source_dedup_key(source.type, source.config))
+        except (ValueError, TypeError, OverflowError):
+            continue
+    for index, item in enumerate(items, start=1):
+        try:
+            source = SourceImportItem.model_validate(item)
+            key = source_dedup_key(source.type, source.config)
+        except (ValidationError, ValueError, TypeError, OverflowError) as error:
+            result.errors.append(f"第 {index} 条：{error}")
+            continue
+        if key in keys:
+            result.skipped += 1
+            continue
+        repo.create_source(source.name, source.type, source.config, source.enabled, source.category)
+        keys.add(key)
+        result.imported += 1
+    return result
+
+
+@router.get("/sources/export/opml")
+def download_opml(repo: Repository):
+    return Response(content=export_opml(repo.list_sources()),
+                    media_type="application/xml; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="info-radar-rss.opml"'})
+
+
+@router.post("/sources/import/opml", response_model=ImportSourcesResult)
+def import_opml(body: OpmlImportRequest, repo: Repository):
+    try:
+        items, errors = parse_opml(body.opml)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return _import_sources(items, repo, errors)
+
+
+@router.get("/sources/export/json")
+def download_sources_json(repo: Repository):
+    return export_sources_json(repo.list_sources())
+
+
+@router.post("/sources/import/json", response_model=ImportSourcesResult)
+def import_sources_json(body: JsonImportRequest, repo: Repository):
+    return _import_sources(body.sources, repo)
 
 
 @router.patch("/sources/{source_id}", response_model=SourceOut)
@@ -282,8 +375,12 @@ def update_item(item_id: int, body: ItemPatch, repo: Repository):
 @router.post("/fetch/run", response_model=FetchRunResult)
 async def fetch_run(repo: Repository, body: FetchRequest | None = None):
     source_id = body.source_id if body else None
-    if source_id is not None and repo.get_source(source_id) is None:
-        raise HTTPException(404, "Source not found")
+    if source_id is not None:
+        source = repo.get_source(source_id)
+        if source is None:
+            raise HTTPException(404, "Source not found")
+        if not source.enabled:
+            raise HTTPException(400, "该信息源已停用，请先启用后再抓取")
     return await run_fetch(repo, source_id)
 
 

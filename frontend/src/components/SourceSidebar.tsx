@@ -1,9 +1,12 @@
 import type { Dispatch, SetStateAction } from 'react'
-import { Plus, Radio, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Radio, RefreshCw, Trash2 } from 'lucide-react'
 import { api, relativeTime, type DigestToday, type Source } from '../api/client'
 import { VIEWS, type View, SourceTypeIcon } from './shared'
 
 type Props = {
+  onEdit: (source: Source) => void
+  onImportExport: () => void
+  setToast: (message: string) => void
   sources: Source[]
   digest: DigestToday | null
   category: string | undefined
@@ -35,6 +38,7 @@ export default function SourceSidebar({
   view,
   setView,
   setModalOpen,
+  onEdit, onImportExport, setToast,
 }: Props) {
   return (
     <aside className="pane-scroll flex w-[240px] shrink-0 flex-col overflow-y-auto pr-1">
@@ -93,6 +97,7 @@ export default function SourceSidebar({
         <span className="text-[11px] font-semibold tracking-wider text-[#5f6368] uppercase">
           信息源 ({enabledCount}/{sources.length})
         </span>
+        <button onClick={onImportExport} className="rounded-full px-1 py-1 text-[11px] text-[#0b57d0] hover:bg-[#e8f0fe]">导入/导出</button>
       </div>
 
       <button
@@ -136,6 +141,12 @@ export default function SourceSidebar({
             {sources.filter((source) => source.category === group).map((source) => {
           const isSelected = sourceId === source.id
           const isBusy = pending.has(`source-${source.id}`)
+          const isFetching = pending.has(`fetch-source-${source.id}`)
+          const status = source.health_status
+          const statusColor = { healthy: 'bg-[#1e8e3e]', error: 'bg-[#c5221f]', stale: 'bg-[#b06000]', never_fetched: 'bg-[#b8c5d6]', disabled: 'bg-[#bdc1c6]' }[status]
+          const statusText = status === 'error' ? `失败 ${source.consecutive_failures} 次`
+            : status === 'stale' ? '长期无更新' : status === 'never_fetched' ? '尚未抓取'
+              : status === 'disabled' ? '已停用' : relativeTime(source.last_success_at ?? source.last_fetched_at)
           return (
             <div
               key={source.id}
@@ -176,21 +187,35 @@ export default function SourceSidebar({
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#5f6368]">
+                  <div title={status === 'error' ? `${source.last_error ?? '抓取失败'}；上次成功：${source.last_success_at ?? '尚无成功记录'}${source.next_retry_at ? `；下次自动重试：${source.next_retry_at}` : ''}` : statusText} className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#5f6368]">
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        source.enabled ? 'bg-[#1e8e3e]' : 'bg-[#bdc1c6]'
+                        statusColor
                       }`}
                     />
                     <span className="truncate">
-                      {relativeTime(source.last_fetched_at)}
+                      {statusText}
                     </span>
                   </div>
                 </div>
               </button>
 
               {/* Hover-revealed clean source actions */}
-              <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+              <div className={`ml-1 grid shrink-0 grid-cols-2 gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${isFetching ? 'opacity-100' : 'opacity-0'}`}>
+                <button type="button" title="立即抓取/重试" aria-label={`立即抓取/重试 ${source.name}`}
+                  disabled={!source.enabled || isBusy || isFetching}
+                  onClick={() => void runAction(`fetch-source-${source.id}`, async () => {
+                    const result = await api.runFetch(source.id)
+                    if (result.status === 'already_running') setToast('抓取任务正在后台运行，请稍后重试')
+                    else if (result.errors.length) setToast(`「${source.name}」抓取失败：${result.errors.map(e => e.error).join('；')}`)
+                    else setToast(`「${source.name}」抓取完成，新增 ${result.new_items} 条`)
+                    refresh()
+                  })}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-white disabled:opacity-40">
+                  <RefreshCw size={13} className={isFetching ? 'spin' : ''} />
+                </button>
+                <button type="button" title="编辑" aria-label={`编辑 ${source.name}`} disabled={isBusy || isFetching}
+                  onClick={() => onEdit(source)} className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-white"><Pencil size={13} /></button>
                 <button
                   type="button"
                   disabled={isBusy}

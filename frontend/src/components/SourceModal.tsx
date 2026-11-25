@@ -1,25 +1,29 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
-import { api, type SourceType } from '../api/client'
+import { api, type Source, type SourceType } from '../api/client'
 import { getErrorMessage } from './shared'
 
 export default function SourceModal({
   onClose,
   onCreated,
+  onSaved,
+  source,
 }: {
   onClose: () => void
-  onCreated: () => void
+  onCreated?: () => void
+  onSaved?: () => void
+  source?: Source | null
 }) {
-  const [type, setType] = useState<SourceType>('rss')
-  const [name, setName] = useState('')
-  const [category, setCategory] = useState('未分类')
-  const [url, setUrl] = useState('')
-  const [repo, setRepo] = useState('')
-  const [limit, setLimit] = useState(30)
-  const [days, setDays] = useState(7)
-  const [language, setLanguage] = useState('')
-  const [trendingLimit, setTrendingLimit] = useState(15)
-  const [enabled, setEnabled] = useState(true)
+  const [type, setType] = useState<SourceType>(source?.type ?? 'rss')
+  const [name, setName] = useState(source?.name ?? '')
+  const [category, setCategory] = useState(source?.category ?? '未分类')
+  const [url, setUrl] = useState(String(source?.config.url ?? ''))
+  const [repo, setRepo] = useState(String(source?.config.repo ?? ''))
+  const [limit, setLimit] = useState(Number(source?.config.limit ?? 30))
+  const [days, setDays] = useState(Number(source?.config.days ?? 7))
+  const [language, setLanguage] = useState(String(source?.config.language ?? ''))
+  const [trendingLimit, setTrendingLimit] = useState(Number(source?.config.limit ?? 15))
+  const [enabled, setEnabled] = useState(source?.enabled ?? true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -41,21 +45,27 @@ export default function SourceModal({
     setSaving(true)
     setError('')
     try {
-      await api.createSource({
+      const body = {
         name: name.trim(),
         category: category.trim() || '未分类',
         type,
         enabled,
         config:
-          type === 'rss'
+          { ...(source?.config ?? {}), ...(type === 'rss'
             ? { url: url.trim() }
             : type === 'github_releases'
               ? { repo: repo.trim() }
               : type === 'github_trending'
                 ? { days, language: language.trim(), limit: trendingLimit }
-                : { limit },
-      })
-      onCreated()
+                : { limit }) },
+      }
+      if (source) {
+        await api.updateSource(source.id, {
+          name: body.name, category: body.category, config: body.config, enabled: body.enabled,
+        })
+      } else await api.createSource(body)
+      const notifySaved = onSaved ?? onCreated
+      notifySaved?.()
     } catch (e) {
       setError(getErrorMessage(e))
     } finally {
@@ -76,7 +86,7 @@ export default function SourceModal({
       <form onSubmit={handleSubmit}>
         <div className="flex items-center justify-between">
           <h2 id="modal-title" className="text-[20px] font-medium text-[#1f1f1f]">
-            添加信息源
+            {source ? '编辑信息源' : '添加信息源'}
           </h2>
           <button
             type="button"
@@ -127,6 +137,7 @@ export default function SourceModal({
           <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">
             类型
             <select
+              disabled={!!source}
               value={type}
               onChange={(e) => setType(e.target.value as SourceType)}
               className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
@@ -218,7 +229,7 @@ export default function SourceModal({
               onChange={(e) => setEnabled(e.target.checked)}
               className="h-4 w-4 accent-[#0b57d0]"
             />
-            添加后立即启用
+            启用信息源
           </label>
         </div>
 
@@ -246,7 +257,7 @@ export default function SourceModal({
             className="inline-flex items-center gap-2 rounded-full bg-[#0b57d0] px-5 py-2 text-[13px] font-medium text-white hover:bg-[#0842a0] disabled:opacity-60"
           >
             {saving && <LoaderCircle size={15} className="spin" />}
-            <span>{saving ? '添加中…' : '添加信息源'}</span>
+            <span>{saving ? '保存中…' : source ? '保存修改' : '添加信息源'}</span>
           </button>
         </div>
       </form>

@@ -14,6 +14,138 @@ from app.db import RadarRepository
 from app.models import CollectedItem, ItemCreate
 
 
+def test_disabled_source_cannot_be_fetched(client, repo):
+    source = repo.create_source("停用源", "rss", {}, enabled=False)
+    response = client.post("/api/fetch/run", json={"source_id": source.id})
+    assert response.status_code == 400
+    assert "已停用" in response.json()["detail"]
+
+
+def test_source_health_migration_and_backoff(tmp_path):
+    path = tmp_path / "health.db"
+    with sqlite3.connect(path) as connection:
+        connection.executescript("""
+            CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                type TEXT NOT NULL, config_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+                last_fetched_at TEXT, last_error TEXT, created_at TEXT NOT NULL);
+            INSERT INTO sources VALUES (1,'成功','rss','{}',1,'2026-01-02T00:00:00Z',
+                NULL,'2026-01-01T00:00:00Z');
+            INSERT INTO sources VALUES (2,'失败','rss','{}',1,'2026-01-02T00:00:00Z',
+                '故障','2026-01-01T00:00:00Z');
+        """)
+    repository = RadarRepository(path)
+    for _ in range(2):
+        repository.init_db(seed_defaults=False)
+        assert repository.get_source(1).last_success_at == "2026-01-02T00:00:00Z"
+        assert repository.get_source(2).consecutive_failures == 1
+        assert repository.get_source(2).last_success_at is None
+    for index, minutes in enumerate([15, 30, 60, 120, 240, 360, 360], start=1):
+        repository.update_source_fetch_status(1, "2026-01-03T00:00:00Z", "失败")
+        source = repository.get_source(1)
+        assert source.consecutive_failures == index
+        assert datetime.fromisoformat(source.next_retry_at) == (
+            datetime(2026, 1, 3, tzinfo=UTC) + timedelta(minutes=minutes))
+        assert source.last_success_at == "2026-01-02T00:00:00Z"
+    assert repository.get_source(1).health_status == "error"
+    repository.update_source(1, enabled=False)
+    assert repository.get_source(1).health_status == "disabled"
+
+
+def test_source_health_stale_and_never_fetched(repo):
+    source = repo.create_source("健康度", "rss", {})
+    assert source.health_status == "never_fetched"
+    old = (datetime.now(UTC) - timedelta(days=15)).isoformat()
+    repo.update_source_fetch_status(source.id, old, new_items_count=1)
+    assert repo.get_source(source.id).health_status == "stale"
+    repo.update_source_fetch_status(source.id, datetime.now(UTC).isoformat())
+    assert repo.get_source(source.id).health_status == "stale"
+    repo.update_source_fetch_status(source.id, datetime.now(UTC).isoformat(), new_items_count=1)
+    assert repo.get_source(source.id).health_status == "healthy"
+
+
+def test_import_export_endpoints_and_idempotence(client, repo):
+    sources = [
+        {"name": "中文 RSS", "type": "rss", "category": "科技", "enabled": False,
+         "config": {"url": "https://example.test/rss"}},
+        {"name": "发布", "type": "github_releases", "config": {"repo": "Owner/Repo"}},
+        {"name": "热门", "type": "github_trending", "config": {"days": 7, "limit": 15}},
+        {"name": "HN", "type": "hackernews", "config": {"limit": 30}},
+    ]
+    for expected in [{"imported": 4, "skipped": 0, "errors": []},
+                     {"imported": 0, "skipped": 4, "errors": []}]:
+        response = client.post("/api/sources/import/json", json={"sources": sources})
+        assert response.status_code == 200 and response.json() == expected
+    exported = client.get("/api/sources/export/json").json()
+    assert exported["version"] == 1 and exported["exported_at"]
+    assert len(exported["sources"]) == 4
+    assert exported["sources"][0] == sources[0]
+    assert client.post("/api/sources/import/json", json=exported).json()["skipped"] == 4
+    xml = client.get("/api/sources/export/opml")
+    assert xml.status_code == 200 and "application/xml" in xml.headers["content-type"]
+    assert "info-radar-rss.opml" in xml.headers["content-disposition"]
+    assert client.post("/api/sources/import/opml", json={"opml": xml.text}).json() == {
+        "imported": 0, "skipped": 1, "errors": []}
+    for source in repo.list_sources():
+        repo.delete_source(source.id)
+    restored = client.post("/api/sources/import/json", json=exported)
+    assert restored.json() == {"imported": 4, "skipped": 0, "errors": []}
+    assert client.get("/api/sources/export/json").json()["sources"] == exported["sources"]
+    for source in repo.list_sources():
+        repo.delete_source(source.id)
+    assert client.post("/api/sources/import/opml", json={"opml": xml.text}).json()["imported"] == 1
+    assert repo.list_sources()[0].category == "科技"
+    assert client.post("/api/sources/import/opml", json={"opml": "<bad>"}).status_code == 422
+
+
+def test_import_reports_invalid_records_and_same_batch_duplicates(client):
+    response = client.post("/api/sources/import/json", json={"sources": [
+        {"name": "有效", "type": "rss", "config": {"url": "https://EXAMPLE.test/rss/"}},
+        {"name": "重复", "type": "rss", "config": {"url": "https://example.test/rss#top"}},
+        {"name": "坏链接", "type": "rss", "config": {"url": "file:///bad"}},
+        {"name": "坏仓库", "type": "github_releases", "config": {"repo": "bad"}},
+        {"name": "坏数字", "type": "hackernews", "config": {"limit": "bad"}},
+        {"name": "坏类型", "type": "unknown", "config": {}},
+    ]})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["imported"] == result["skipped"] == 1 and len(result["errors"]) == 4
+
+
+def test_health_stale_without_new_items_and_error_precedence(repo):
+    source = repo.create_source("长期空源", "rss", {})
+    old = (datetime.now(UTC) - timedelta(days=15)).isoformat()
+    with repo._connect() as connection:
+        connection.execute("UPDATE sources SET created_at=? WHERE id=?", (old, source.id))
+    assert repo.get_source(source.id).health_status == "never_fetched"
+    now = datetime.now(UTC).isoformat()
+    repo.update_source_fetch_status(source.id, now)
+    assert repo.get_source(source.id).health_status == "stale"
+    repo.update_source_fetch_status(source.id, now, "")
+    assert repo.get_source(source.id).health_status == "error"
+
+
+def test_opml_import_reports_errors_and_deduplicates_same_batch(client):
+    response = client.post("/api/sources/import/opml", json={"opml": '''<opml><body>
+      <outline xmlUrl="https://example.test/rss" />
+      <outline xmlUrl="https://example.test/rss/?utm_source=opml" />
+      <outline xmlUrl="ftp://example.test/rss" />
+    </body></opml>'''})
+    result = response.json()
+    assert response.status_code == 200
+    assert result["imported"] == result["skipped"] == 1 and len(result["errors"]) == 1
+
+
+def test_json_import_preserves_optional_config_and_collector_supported_values(client):
+    sources = [
+        {"name": "默认热门", "type": "github_trending", "config": {}},
+        {"name": "HN 大列表", "type": "hackernews", "config": {"limit": 150}},
+    ]
+    response = client.post("/api/sources/import/json", json={"sources": sources})
+    assert response.json() == {"imported": 2, "skipped": 0, "errors": []}
+    exported = client.get("/api/sources/export/json").json()["sources"]
+    assert [item["config"] for item in exported] == [{}, {"limit": 150}]
+
+
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
     from app.services.extractor import ExtractionError
@@ -190,6 +322,8 @@ def test_health_cors_and_source_lifecycle(client):
     assert response.status_code == 201
     source = response.json()
     assert set(source) == {
+        "last_success_at", "consecutive_failures", "next_retry_at", "last_new_items_at",
+        "health_status",
         "id",
         "name",
         "type",
@@ -402,7 +536,7 @@ async def test_fetch_keeps_completed_chunk_on_later_failure(repo, monkeypatch, f
     assert not pipeline._fetch_lock.locked()
     retry_score = AsyncMock(return_value=scoring)
     monkeypatch.setattr(pipeline, "score_and_summarize", retry_score)
-    retry = await pipeline.run_fetch(repo)
+    retry = await pipeline.run_fetch(repo, source.id)
     assert retry.new_items == 2 and retry.errors == []
     assert retry_score.await_count == 2
 
@@ -503,12 +637,9 @@ def test_fetch_api_isolation_dedup_and_selection(client, repo, monkeypatch):
     assert repo.get_source(good.id).last_error is None
     assert repo.get_source(disabled.id).last_fetched_at is None
     assert client.post("/api/fetch/run", json={"source_id": good.id}).json()["new_items"] == 0
-    assert client.post("/api/fetch/run", json={}).json()["sources_processed"] == 2
+    assert client.post("/api/fetch/run", json={}).json()["sources_processed"] == 1
     assert client.post("/api/fetch/run", json={"source_id": 9999}).status_code == 404
-    assert (
-        client.post("/api/fetch/run", json={"source_id": disabled.id}).json()["sources_processed"]
-        == 0
-    )
+    assert client.post("/api/fetch/run", json={"source_id": disabled.id}).status_code == 400
     from app.services import pipeline
 
     async def locked_request():
@@ -645,7 +776,7 @@ async def test_batch_timeout_drains_scoring_and_allows_next_run(repo, monkeypatc
         AsyncMock(return_value=ScoreResult(score=6, summary="body", tags=["Python"])),
     )
     monkeypatch.setattr(pipeline, "BATCH_TIMEOUT", 1)
-    retry = await pipeline.run_fetch(repo)
+    retry = await pipeline.run_fetch(repo, source.id)
     assert retry.new_items == 6 and retry.errors == []
     assert repo.get_source(source.id).last_error is None
 

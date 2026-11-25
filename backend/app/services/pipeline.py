@@ -43,6 +43,10 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
         sources = repo.list_sources(enabled_only=True)
         if source_id is not None:
             sources = [source for source in sources if source.id == source_id]
+        else:
+            now = datetime.now(UTC)
+            sources = [source for source in sources if not source.next_retry_at or
+                       datetime.fromisoformat(source.next_retry_at).replace(tzinfo=UTC) <= now]
         keywords = [word.strip() for word in settings.interest_keywords.split(",") if word.strip()]
         source_slots = asyncio.Semaphore(SOURCE_CONCURRENCY)
         scoring_slots = asyncio.Semaphore(3)
@@ -93,6 +97,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
                         item for fingerprint, item in unique_items.items()
                         if fingerprint not in existing
                     ]
+                    source_new_items = 0
                     for start in range(0, len(fresh_items), SCORE_CHUNK_SIZE):
                         # Drain sibling tasks on failure; persist each completed chunk immediately.
                         async with asyncio.TaskGroup() as group:
@@ -100,8 +105,12 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
                                 group.create_task(prepare(source, item, fetched_at))
                                 for item in fresh_items[start:start + SCORE_CHUNK_SIZE]
                             ]
-                        result.new_items += repo.insert_items([task.result() for task in tasks])
-                    repo.update_source_fetch_status(source.id, fetched_at)
+                        inserted = repo.insert_items([task.result() for task in tasks])
+                        result.new_items += inserted
+                        source_new_items += inserted
+                    repo.update_source_fetch_status(
+                        source.id, fetched_at, new_items_count=source_new_items,
+                    )
             except TimeoutError:
                 record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
             except Exception as error:
