@@ -27,6 +27,7 @@ export interface RelatedSource {
   source_category: string; url: string; published_at: string | null; fetched_at: string
 }
 export interface Item {
+  has_full_content: boolean; has_deep_analysis: boolean
   canonical_url: string; duplicate_count: number; related_sources: RelatedSource[]
   is_dismissed: boolean; muted_by: string[]
   id: number; source_id: number; source_name: string; source_type: SourceType; source_category: string; deep_analysis: string; full_content: string
@@ -41,6 +42,7 @@ export interface FetchRunResult {
   errors: Array<{ source_id: number; error: string }>
 }
 export interface ItemQuery {
+  include_content?: boolean
   dedup?: boolean
   sort_by?: ItemSortBy; tag?: string
   noise_mode?: NoiseMode
@@ -75,6 +77,7 @@ export const api = {
     Object.entries(query).forEach(([key, value]) => { if (value !== undefined) params.set(key, String(value)) })
     return request<{ items: Item[]; total: number }>(`/items?${params}`, { signal })
   },
+  getItem: (id: number) => request<Item>(`/items/${id}`),
   updateItem: (id: number, body: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean }) => request<Item>(`/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   extractItem: (id: number, force = false) => request<Item>(`/items/${id}/extract`, { method: 'POST', body: JSON.stringify({ force }) }),
   analyzeItem: (id: number, force = false) => request<Item>(`/items/${id}/analyze`, { method: 'POST', body: JSON.stringify({ force }) }),

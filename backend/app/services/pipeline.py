@@ -40,7 +40,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
         return FetchRunResult(status="already_running")
     async with _fetch_lock:
         result = FetchRunResult()
-        sources = repo.list_sources(enabled_only=True)
+        sources = await asyncio.to_thread(repo.list_sources, enabled_only=True)
         if source_id is not None:
             sources = [source for source in sources if source.id == source_id]
         else:
@@ -55,7 +55,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
         expected_mode = "llm" if settings.llm_api_key.strip() else "rule"
 
         async def resolve_score(cache_key: str, item: CollectedItem) -> ScoreResult:
-            cached = repo.find_cached_scoring(cache_key, expected_mode)
+            cached = await asyncio.to_thread(repo.find_cached_scoring, cache_key, expected_mode)
             if cached is not None:
                 return ScoreResult(**cached, mode=cached["score_mode"])
             async with scoring_slots:
@@ -79,9 +79,11 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
                 fetched_at=fetched_at,
             )
 
-        def record_error(source: SourceOut, message: str) -> None:
+        async def record_error(source: SourceOut, message: str) -> None:
             result.errors.append(FetchError(source_id=source.id, error=message))
-            repo.update_source_fetch_status(source.id, datetime.now(UTC).isoformat(), message)
+            await asyncio.to_thread(
+                repo.update_source_fetch_status, source.id, datetime.now(UTC).isoformat(), message,
+            )
 
         async def process(source: SourceOut) -> None:
             try:
@@ -92,7 +94,9 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
                     unique_items = {}
                     for item in items:
                         unique_items.setdefault(item.fingerprint, item)
-                    existing = repo.get_existing_fingerprints(source.id, list(unique_items))
+                    existing = await asyncio.to_thread(
+                        repo.get_existing_fingerprints, source.id, list(unique_items),
+                    )
                     fresh_items = [
                         item for fingerprint, item in unique_items.items()
                         if fingerprint not in existing
@@ -105,17 +109,20 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
                                 group.create_task(prepare(source, item, fetched_at))
                                 for item in fresh_items[start:start + SCORE_CHUNK_SIZE]
                             ]
-                        inserted = repo.insert_items([task.result() for task in tasks])
+                        inserted = await asyncio.to_thread(
+                            repo.insert_items, [task.result() for task in tasks],
+                        )
                         result.new_items += inserted
                         source_new_items += inserted
-                    repo.update_source_fetch_status(
+                    await asyncio.to_thread(
+                        repo.update_source_fetch_status,
                         source.id, fetched_at, new_items_count=source_new_items,
                     )
             except TimeoutError:
-                record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
+                await record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
             except Exception as error:
                 logger.exception("Fetch failed for source %s", source.id)
-                record_error(source, str(error) or type(error).__name__)
+                await record_error(source, str(error) or type(error).__name__)
             else:
                 pending.pop(source.id, None)
                 result.sources_processed += 1
@@ -132,7 +139,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
             await asyncio.wait_for(batch(), BATCH_TIMEOUT)
         except TimeoutError:
             for source in pending.values():
-                record_error(source, f"Batch timeout ({BATCH_TIMEOUT:g}s)")
+                await record_error(source, f"Batch timeout ({BATCH_TIMEOUT:g}s)")
                 result.sources_processed += 1
         finally:
             for task in inflight_scores.values():

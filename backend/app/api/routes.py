@@ -105,15 +105,17 @@ def health() -> dict:
 @router.post("/copilot/chat", response_model=CopilotChatResponse)
 async def copilot_chat(body: CopilotChatRequest, repo: Repository):
     if body.scope == "item":
-        item = repo.get_item(body.item_id)
+        item = await asyncio.to_thread(repo.get_item, body.item_id)
         if item is None:
             raise HTTPException(404, "Item not found")
         item = await _ensure_full_content(item, repo)
         items = [item]
     else:
-        if body.source_id is not None and repo.get_source(body.source_id) is None:
+        if (body.source_id is not None
+                and await asyncio.to_thread(repo.get_source, body.source_id) is None):
             raise HTTPException(404, "Source not found")
-        items = repo.search_context_items(
+        items = await asyncio.to_thread(
+            repo.search_context_items,
             question=body.question, category=body.category, source_id=body.source_id, limit=8
         )
     answer, mode = await chat_with_copilot(
@@ -246,6 +248,7 @@ def list_items(
     sort_by: ItemSortBy = "relevance",
     tag: str | None = None,
     dedup: bool = True,
+    include_content: bool = False,
     since: AwareDatetime | None = None,
     q: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -258,6 +261,7 @@ def list_items(
         sort_by=sort_by,
         tag=tag,
         dedup=dedup,
+        include_content=include_content,
         min_score=min_score,
         is_read=is_read,
         is_starred=is_starred,
@@ -279,7 +283,7 @@ async def _ensure_full_content(item: ItemOut, repo: RadarRepository) -> ItemOut:
             text = await extract_article_content(item.url)
         except (InvalidUrlError, ExtractionError):
             return item
-        updated = repo.update_item_full_content(item.id, text)
+        updated = await asyncio.to_thread(repo.update_item_full_content, item.id, text)
         if updated is None:
             raise HTTPException(404, "Item not found")
         return updated
@@ -288,7 +292,7 @@ async def _ensure_full_content(item: ItemOut, repo: RadarRepository) -> ItemOut:
 
 @router.post("/items/{item_id}/extract", response_model=ItemOut)
 async def extract(item_id: int, repo: Repository, body: ExtractRequest | None = None):
-    item = repo.get_item(item_id)
+    item = await asyncio.to_thread(repo.get_item, item_id)
     if item is None:
         raise HTTPException(404, "条目不存在")
     if item.full_content.strip() and not (body and body.force):
@@ -299,7 +303,7 @@ async def extract(item_id: int, repo: Repository, body: ExtractRequest | None = 
         raise HTTPException(422, str(error)) from error
     except ExtractionError as error:
         raise HTTPException(502, str(error)) from error
-    updated = repo.update_item_full_content(item_id, text)
+    updated = await asyncio.to_thread(repo.update_item_full_content, item_id, text)
     if updated is None:
         raise HTTPException(404, "条目不存在")
     return updated
@@ -318,8 +322,10 @@ class ResummarizeRequest(BaseModel):
 @router.post("/items/resummarize")
 async def resummarize(repo: Repository, body: ResummarizeRequest | None = None):
     body = body or ResummarizeRequest()
-    items, _ = repo.list_items(category=body.category, min_score=body.min_score,
-                               limit=body.limit, score_order=True, dedup=False)
+    items, _ = await asyncio.to_thread(
+        repo.list_items, category=body.category, min_score=body.min_score,
+        limit=body.limit, score_order=True, dedup=False, include_content=True,
+    )
     semaphore = asyncio.Semaphore(3)
     keywords = [word.strip() for word in settings.interest_keywords.split(",") if word.strip()]
 
@@ -332,7 +338,8 @@ async def resummarize(repo: Repository, body: ResummarizeRequest | None = None):
                 model=settings.llm_model,
                 expected_mode="llm" if settings.llm_api_key.strip() else "rule",
             )
-            return repo.update_item_scoring(
+            return await asyncio.to_thread(
+                repo.update_item_scoring,
                 item.id, result.score, result.summary, result.tags,
                 score_cache_key=cache_key, score_mode=result.mode,
             ) is not None
@@ -345,7 +352,7 @@ async def resummarize(repo: Repository, body: ResummarizeRequest | None = None):
 
 @router.post("/items/{item_id}/analyze", response_model=ItemOut)
 async def analyze(item_id: int, repo: Repository, body: AnalyzeRequest | None = None):
-    item = repo.get_item(item_id)
+    item = await asyncio.to_thread(repo.get_item, item_id)
     if item is None:
         raise HTTPException(404, "Item not found")
     invalid_cache = item.deep_analysis.startswith((
@@ -358,10 +365,18 @@ async def analyze(item_id: int, repo: Repository, body: AnalyzeRequest | None = 
         analysis = await analyze_item(item.title, item.full_content.strip() or item.raw_content, item.url)
     except AnalysisError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
-    updated = repo.update_item_analysis(item_id, analysis)
+    updated = await asyncio.to_thread(repo.update_item_analysis, item_id, analysis)
     if updated is None:
         raise HTTPException(404, "Item not found")
     return updated
+
+
+@router.get("/items/{item_id}", response_model=ItemOut)
+def get_item(item_id: int, repo: Repository):
+    item = repo.get_item(item_id)
+    if item is None:
+        raise HTTPException(404, "Item not found")
+    return item
 
 
 @router.patch("/items/{item_id}", response_model=ItemOut)
@@ -376,7 +391,7 @@ def update_item(item_id: int, body: ItemPatch, repo: Repository):
 async def fetch_run(repo: Repository, body: FetchRequest | None = None):
     source_id = body.source_id if body else None
     if source_id is not None:
-        source = repo.get_source(source_id)
+        source = await asyncio.to_thread(repo.get_source, source_id)
         if source is None:
             raise HTTPException(404, "Source not found")
         if not source.enabled:

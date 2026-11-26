@@ -38,7 +38,21 @@ export default function App() {
   const changeFilter = (change: () => void) => { change(); setPage(0) }
   const toggleTag = (value: string) => changeFilter(() => setTag(current => current?.trim().toLowerCase() === value.trim().toLowerCase() ? undefined : value))
   const resetFilters = () => changeFilter(() => { setMinScore(0); setTimeRange('all'); setTag(undefined) })
-  const [revision, setRevision] = useState(0)
+  const [itemsRevision, setItemsRevision] = useState(0)
+  const [sourcesRevision, setSourcesRevision] = useState(0)
+  const [digestRevision, setDigestRevision] = useState(0)
+  const [rulesRevision, setRulesRevision] = useState(0)
+  const detailCache = useRef(new Map<number, Partial<Item>>())
+  const detailRequests = useRef(new Map<number, Promise<Item>>())
+  const detailVersions = useRef(new Map<number, number>())
+  const itemChangeVersion = useRef(0)
+  const itemChanges = useRef(new Map<number, { version: number; fields: Partial<Item> }>())
+  const pinnedReference = useRef<number | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [metaError, setMetaError] = useState('')
@@ -60,9 +74,21 @@ export default function App() {
     setCopilotFocus((value) => value + 1)
   }
 
-  const refresh = () => setRevision((v) => v + 1)
+  const refreshItems = () => setItemsRevision(v => v + 1)
+  const refreshContent = () => { refreshItems(); setDigestRevision(v => v + 1) }
+  const refreshSources = () => { refreshContent(); setSourcesRevision(v => v + 1) }
+  const refreshAll = () => { refreshSources(); setRulesRevision(v => v + 1) }
 
   function selectReader(item: Item | null) {
+    if (!item) pinnedReference.current = null
+    if (item) {
+      const cached = detailCache.current.get(item.id)
+      if (cached) item = {
+        ...item,
+        full_content: item.full_content || (item.has_full_content ? cached.full_content ?? '' : ''),
+        deep_analysis: item.deep_analysis || (item.has_deep_analysis ? cached.deep_analysis ?? '' : ''),
+      }
+    }
     activeItemRef.current = item
     setActiveItem(item)
     setSelectedItemId(item?.id ?? null)
@@ -71,22 +97,51 @@ export default function App() {
   // Merge only changed fields so concurrent flag/extraction/analysis responses
   // cannot overwrite each other's newer data, including a pinned unread item.
   function patchItem(id: number, fields: Partial<Item>) {
+    itemChanges.current.set(id, {
+      version: ++itemChangeVersion.current,
+      fields: { ...itemChanges.current.get(id)?.fields, ...fields },
+    })
     setItems((previous) => previous.map((item) => item.id === id ? { ...item, ...fields } : item))
     if (activeItemRef.current?.id === id) {
       selectReader({ ...activeItemRef.current, ...fields })
     }
   }
 
-  const onItemUpdated = (item: Item) => patchItem(item.id, {
-    full_content: item.full_content, deep_analysis: item.deep_analysis,
-  })
+  const onItemUpdated = (item: Item) => {
+    detailVersions.current.set(item.id, (detailVersions.current.get(item.id) ?? 0) + 1)
+    const fields = {
+      full_content: item.full_content, deep_analysis: item.deep_analysis,
+      has_full_content: item.has_full_content, has_deep_analysis: item.has_deep_analysis,
+    }
+    detailCache.current.delete(item.id)
+    detailCache.current.set(item.id, fields)
+    if (detailCache.current.size > 32) detailCache.current.delete(detailCache.current.keys().next().value!)
+    patchItem(item.id, fields)
+  }
+
+  useEffect(() => {
+    const item = activeItem
+    if (!item || !((item.has_full_content && !item.full_content) ||
+      (item.has_deep_analysis && !item.deep_analysis))) return
+    let active = true
+    const version = detailVersions.current.get(item.id) ?? 0
+    let request = detailRequests.current.get(item.id)
+    if (!request) {
+      request = api.getItem(item.id)
+      detailRequests.current.set(item.id, request)
+      const clear = () => { if (detailRequests.current.get(item.id) === request) detailRequests.current.delete(item.id) }
+      void request.then(clear, clear)
+    }
+    void request.then(detail => {
+      if (mounted.current && version === (detailVersions.current.get(item.id) ?? 0)) onItemUpdated(detail)
+    }).catch(e => { if (active) setToast(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [activeItem?.id, activeItem?.has_full_content, activeItem?.has_deep_analysis,
+    activeItem?.full_content, activeItem?.deep_analysis])
 
   async function onContextLoaded(itemId: number) {
-    // An empty flag patch returns current server data even when the article
-    // has left the filtered feed after being marked read.
     await runAction(`context-${itemId}`, async () => {
-      onItemUpdated(await api.updateItem(itemId, {}))
-      refresh()
+      onItemUpdated(await api.getItem(itemId))
     })
   }
 
@@ -106,24 +161,27 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [toast])
 
-  // Load sources & today digest
+  // Resource requests refresh independently.
   useEffect(() => {
     let active = true
-    Promise.all([api.sources(), api.digest(), api.muteRules()])
-      .then(([s, d, rules]) => {
-        setMuteRules(rules)
-        if (!active) return
-        setSources(s)
-        setDigest(d)
-        setMetaError('')
-      })
-      .catch((e) => {
-        if (active) setMetaError(getErrorMessage(e))
-      })
-    return () => {
-      active = false
-    }
-  }, [revision])
+    api.sources().then(value => { if (active) { setSources(value); setMetaError('') } })
+      .catch(e => { if (active) setMetaError(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [sourcesRevision])
+
+  useEffect(() => {
+    let active = true
+    api.digest().then(value => { if (active) setDigest(value) })
+      .catch(e => { if (active) setToast(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [digestRevision])
+
+  useEffect(() => {
+    let active = true
+    api.muteRules().then(value => { if (active) setMuteRules(value) })
+      .catch(e => { if (active) setToast(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [rulesRevision])
 
   // Load items list
   useEffect(() => {
@@ -135,6 +193,7 @@ export default function App() {
       setExpandedItemId(null)
     }
     const version = ++listRequestVersion.current
+    const changesAtStart = itemChangeVersion.current
     const controller = new AbortController()
     const params: ItemQuery = {
       sort_by: sortBy, tag, dedup,
@@ -161,12 +220,20 @@ export default function App() {
       .items(params, controller.signal)
       .then((result) => {
         if (controller.signal.aborted || version !== listRequestVersion.current) return
-        setItems(result.items)
+        // Preserve local updates completed after this list request began.
+        const latestItems = result.items.map(item => {
+          const change = itemChanges.current.get(item.id)
+          return change && change.version > changesAtStart ? { ...item, ...change.fields } : item
+        })
+        for (const [id, change] of itemChanges.current) {
+          if (change.version <= changesAtStart) itemChanges.current.delete(id)
+        }
+        setItems(latestItems)
         setTotal(result.total)
         const current = activeItemRef.current
-        const latest = result.items.find((item) => item.id === current?.id)
-        const pinned = view === 'unread' && current?.is_read
-        selectReader(latest ?? (pinned ? current : result.items[0] ?? null))
+        const latest = latestItems.find((item) => item.id === current?.id)
+        const pinned = (view === 'unread' && current?.is_read) || pinnedReference.current === current?.id
+        selectReader(latest ?? (pinned ? current : latestItems[0] ?? null))
         if (page > 0 && result.items.length === 0) setPage(0)
       })
       .catch((e) => {
@@ -176,7 +243,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [view, sourceId, category, query, page, revision, sortBy, minScore, timeRange, tag, dedup])
+  }, [view, sourceId, category, query, page, itemsRevision, sortBy, minScore, timeRange, tag, dedup])
 
   const selectedItem = activeItem?.id === selectedItemId ? activeItem : null
 
@@ -209,7 +276,7 @@ export default function App() {
           `抓取完成 · 处理 ${result.sources_processed} 个源，新增 ${result.new_items} 条${errPart}`,
         )
       }
-      refresh()
+      refreshAll()
     } catch (e) {
       setToast(getErrorMessage(e))
     } finally {
@@ -225,6 +292,7 @@ export default function App() {
       const updated = await api.updateItem(item.id, flags)
       patchItem(updated.id, {
         is_read: updated.is_read, is_starred: updated.is_starred,
+        is_dismissed: updated.is_dismissed,
       })
       if (flags.is_dismissed === true) {
         listRequestVersion.current++
@@ -232,12 +300,14 @@ export default function App() {
         if (activeItemRef.current?.id === item.id) { selectReader(null); setExpandedItemId(null) }
         setUndoItems(previous => [...previous.filter(entry => entry.id !== item.id), item])
       }
-      refresh()
+      if (flags.is_dismissed !== undefined) refreshContent()
+      else if ((view === 'unread' && flags.is_read !== undefined) ||
+        (view === 'starred' && flags.is_starred !== undefined)) refreshItems()
     })
 
   const onNoiseChanged = () => {
     listRequestVersion.current++
-    selectReader(null); setExpandedItemId(null); refresh()
+    selectReader(null); setExpandedItemId(null); refreshContent(); setRulesRevision(v => v + 1)
   }
   const onMuteTag = (tag: string) => runAction(`mute-${tag}`, async () => {
     await api.createMuteRule(tag)
@@ -248,11 +318,13 @@ export default function App() {
   const handleExtractItem = (item: Item, force = false) =>
     runAction(`extract-${item.id}`, async () => {
       const updated = await api.extractItem(item.id, force)
-      patchItem(updated.id, { full_content: updated.full_content })
+      onItemUpdated(updated)
       setToast('全文已载入')
     })
 
   const handleSelectItem = (item: Item) => {
+    pinnedReference.current = items.some(entry => entry.id === item.id) ? null : item.id
+    if (item.full_content || item.deep_analysis) onItemUpdated(item)
     selectReader(item)
     if (!item.is_read) {
       void handleUpdateItem(item, { is_read: true })
@@ -382,7 +454,7 @@ export default function App() {
           category={category}
           sourceId={sourceId}
           pending={pending}
-          refresh={refresh}
+          refresh={refreshSources}
           runAction={runAction}
           setPage={setPage}
           setCategory={setCategory}
@@ -405,7 +477,7 @@ export default function App() {
           digest={digest}
           category={category}
           pending={pending}
-          refresh={refresh}
+          refresh={refreshContent}
           runAction={runAction}
           setPage={setPage}
           setCategory={setCategory}
@@ -458,8 +530,8 @@ export default function App() {
         />
       </div>
 
-      {filterOpen && <FilterDrawer rules={muteRules} revision={revision} onClose={closeFilter} onChanged={onNoiseChanged} />}
-      {undoItems.length > 0 && <div className="fixed bottom-20 left-1/2 z-[60] flex max-h-64 -translate-x-1/2 flex-col gap-2 overflow-y-auto" aria-live="polite">{undoItems.map(item => <div key={item.id} className="flex items-center gap-3 rounded-2xl bg-[#303134] px-5 py-3 text-sm text-white"><span className="max-w-64 truncate">已隐藏该内容：{item.title}</span><button disabled={pending.has(`item-${item.id}`)} className="text-[#a8c7fa]" onClick={() => void runAction(`item-${item.id}`, async () => { await api.updateItem(item.id, { is_dismissed: false }); setUndoItems(previous => previous.filter(entry => entry.id !== item.id)); refresh() })}>撤销</button><button aria-label="关闭隐藏提示" onClick={() => setUndoItems(previous => previous.filter(entry => entry.id !== item.id))}><X size={14} /></button></div>)}</div>}
+      {filterOpen && <FilterDrawer rules={muteRules} revision={rulesRevision} onClose={closeFilter} onChanged={onNoiseChanged} />}
+      {undoItems.length > 0 && <div className="fixed bottom-20 left-1/2 z-[60] flex max-h-64 -translate-x-1/2 flex-col gap-2 overflow-y-auto" aria-live="polite">{undoItems.map(item => <div key={item.id} className="flex items-center gap-3 rounded-2xl bg-[#303134] px-5 py-3 text-sm text-white"><span className="max-w-64 truncate">已隐藏该内容：{item.title}</span><button disabled={pending.has(`item-${item.id}`)} className="text-[#a8c7fa]" onClick={() => void runAction(`item-${item.id}`, async () => { await api.updateItem(item.id, { is_dismissed: false }); setUndoItems(previous => previous.filter(entry => entry.id !== item.id)); refreshContent() })}>撤销</button><button aria-label="关闭隐藏提示" onClick={() => setUndoItems(previous => previous.filter(entry => entry.id !== item.id))}><X size={14} /></button></div>)}</div>}
       {/* Material 3 Snackbar Toast */}
       {toast && (
         <div
@@ -484,12 +556,12 @@ export default function App() {
           onClose={() => setModalOpen(false)}
           onCreated={() => {
             setModalOpen(false)
-            refresh()
+            refreshSources()
             setToast(editingSource ? '信息源已更新' : '信息源已添加')
           }}
         />
       )}
-      {sourceIoOpen && <SourceImportExportModal onClose={() => setSourceIoOpen(false)} onImported={refresh} />}
+      {sourceIoOpen && <SourceImportExportModal onClose={() => setSourceIoOpen(false)} onImported={refreshSources} />}
     </div>
   )
 }

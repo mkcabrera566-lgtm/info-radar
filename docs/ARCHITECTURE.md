@@ -51,6 +51,12 @@
 | `canonical_url_version` | INTEGER | NOT NULL DEFAULT 1（URL 归一化规则版本号） |
 | `score_cache_key` | TEXT | NOT NULL DEFAULT `''`（写时复用评分/摘要缓存键，含归一化链接版本、标题与内容哈希、兴趣配置哈希、模型与提示词版本、生成模式） |
 | `score_mode` | TEXT | NOT NULL DEFAULT `'rule'`（`'llm'` \| `'rule'`，标记当前评分摘要来源，避免异常降级结果冒充 LLM 缓存） |
+| `is_muted` | INTEGER | NOT NULL DEFAULT 0（物化屏蔽标志，随 `mute_rules` 与条目写入同步更新，供 SQL 层真分页过滤） |
+| `muted_by_json` | TEXT | NOT NULL DEFAULT `'[]'`（物化命中的屏蔽词 JSON 数组） |
+
+辅助索引表：
+- `item_tags(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, norm_tag TEXT NOT NULL, PRIMARY KEY(item_id, norm_tag))`：供 SQL 层精确标签过滤与真分页。
+- `items_fts`（SQLite FTS5 虚拟表）：存储 `item_id UNINDEXED`、`title`、`summary`、`tags_text`、`content_text`、`cjk_bigrams`，支持英文与中文短词全文检索及 Copilot 全库证据召回。
 
 ### 表 3：`mute_rules`（屏蔽词规则）
 | 字段 | 类型 | 约束 / 说明 |
@@ -118,13 +124,16 @@ interface ImportSourcesResult {
     - `noise_mode?: "active" | "dismissed" | "muted"`（默认 `"active"`；`"active"` 过滤手动隐藏与命中屏蔽词的条目，但当 `is_starred=true` 时绕过降噪规则确保收藏可找回；`"dismissed"` 仅返回手动隐藏条目；`"muted"` 仅返回未手动隐藏但命中屏蔽词的条目）
     - `sort_by?: "relevance" | "latest"`（默认 `"relevance"`；`"relevance"` 按 `score DESC, COALESCE(published_at, fetched_at) DESC, id DESC`；`"latest"` 按 `COALESCE(published_at, fetched_at) DESC, score DESC, id DESC`）
     - `tag?: string`（可选，按 `tags` 大小写不敏感精确匹配过滤，空白串忽略）
-    - `dedup?: boolean`（默认 `true`；当 `dedup=true` 且 `source_id` 未指定、`noise_mode="active"`、`is_starred` 不为 `true` 时，按非空 `canonical_url` 跨源折叠，返回组内首条作为代表，并填充 `duplicate_count` 与 `related_sources`；`total` 与分页按折叠后的组数计算）
+    - `dedup?: boolean`（默认 `true`；当 `dedup=true` 且 `source_id` 未指定、`noise_mode="active"`、`is_starred` 不为 `true` 时，按非空 `canonical_url` 在 SQL 层跨源折叠，返回组内首条作为代表，并填充 `duplicate_count` 与 `related_sources`；`total` 与分页按折叠后的组数计算）
+    - `include_content?: boolean`（默认 `false`；`false` 时列表不读取大字段 `full_content`/`deep_analysis`，返回空串并通过 `has_full_content`/`has_deep_analysis` 标示是否存在缓存，完整正文走 `GET /api/items/{id}`）
     - `since?: string`（ISO-8601 UTC 时间字符串，过滤 `fetched_at >= since`）
-    - `q?: string`（按 `title` / `summary` 模糊搜索）
+    - `q?: string`（优先走 FTS5 全文检索含中文短词，回退模糊匹配）
     - `limit?: number`（默认 50，最大 200）
     - `offset?: number`（默认 0）
   - 排序规则：`score DESC, COALESCE(published_at, fetched_at) DESC, id DESC`
   - 返回：`{"items": Item[], "total": number}`
+- `GET /api/items/{id}`
+  - 返回：包含完整 `full_content` 与 `deep_analysis` 的 `Item`（不存在返回 `404`）
 - `PATCH /api/items/{id}`
   - 请求体：`{"is_read"?: boolean, "is_starred"?: boolean, "is_dismissed"?: boolean}`（隐藏不删除条目，也不联动 `is_read` 或 `is_starred`）
   - 返回：`Item`
@@ -147,8 +156,10 @@ interface Item {
   source_id: number;
   source_name: string;
   source_category: string;
-  full_content: string;        // 非空字符串，未抓取全文时为 ""
-  deep_analysis: string;
+  full_content: string;        // 非空字符串，未抓取全文或列表轻量模式时为 ""
+  deep_analysis: string;       // 非空字符串，未解读或列表轻量模式时为 ""
+  has_full_content: boolean;   // 是否已缓存网页正文
+  has_deep_analysis: boolean;  // 是否已缓存 AI 深度解读
   source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
   title: string;
   url: string;
@@ -285,7 +296,7 @@ interface MuteRule {
 - `get_existing_fingerprints(self, source_id: int, fingerprints: list[str]) -> set[str]`（只读短连接批量查重，分片避免超出 SQLite 参数上限）
 - `find_cached_scoring(self, score_cache_key: str, score_mode: ScoreMode) -> dict | None`（按完整缓存键与模式查找可复用的 `score`/`summary`/`tags`）
 - `insert_items(self, items: list[ItemCreate]) -> int`（返回实际新增条数，使用短事务与锁冲突重试）
-- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, sort_by: ItemSortBy = "relevance", tag: str | None = None, dedup: bool = True, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
+- `list_items(self, *, source_id: int | None = None, category: str | None = None, score_order: bool = False, sort_by: ItemSortBy = "relevance", tag: str | None = None, dedup: bool = True, include_content: bool = False, min_score: int = 0, is_read: bool | None = None, is_starred: bool | None = None, noise_mode: NoiseMode = "active", since: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[ItemOut], int]`
 - `list_mute_rules(self) -> list[MuteRuleOut]`
 - `create_mute_rule(self, keyword: str) -> MuteRuleOut`（重复抛出 `ValueError` 或唯一冲突）
 - `delete_mute_rule(self, rule_id: int) -> bool`

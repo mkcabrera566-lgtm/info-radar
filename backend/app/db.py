@@ -24,9 +24,40 @@ from app.models import (
 )
 
 T = TypeVar("T")
-ITEM_SELECT = """SELECT i.*, s.name AS source_name, s.type AS source_type, s.category AS source_category
-                 FROM items i JOIN sources s ON s.id = i.source_id"""
-ITEM_ORDER = " ORDER BY i.score DESC, COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC"
+ITEM_FROM = " FROM items i JOIN sources s ON s.id = i.source_id"
+ITEM_COLUMNS = """i.id, i.source_id, i.title, i.url, i.summary, i.score, i.tags_json,
+    i.published_at, i.fetched_at, i.is_read, i.is_starred, i.is_dismissed,
+    i.canonical_url, i.muted_by_json, s.name AS source_name, s.type AS source_type,
+    s.category AS source_category,
+    (length(trim(i.full_content)) > 0) AS has_full_content,
+    (length(trim(i.deep_analysis)) > 0) AS has_deep_analysis"""
+ITEM_LIST_SELECT = ("SELECT " + ITEM_COLUMNS +
+                    ", '' AS raw_content, '' AS full_content, '' AS deep_analysis" + ITEM_FROM)
+ITEM_FULL_SELECT = ("SELECT " + ITEM_COLUMNS +
+                    ", i.raw_content, i.full_content, i.deep_analysis" + ITEM_FROM)
+ITEM_ORDER = "i.score DESC, COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC"
+ITEM_GROUP = "CASE WHEN i.canonical_url != '' THEN 'url:' || i.canonical_url ELSE 'id:' || i.id END"
+CJK_PATTERN = r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]+"
+
+
+def build_cjk_bigrams(text: str) -> str:
+    return " ".join(
+        phrase[index:index + 2]
+        for phrase in re.findall(CJK_PATTERN, text)
+        for index in range(max(1, len(phrase) - 1))
+    )
+
+
+def _search_tokens(text: str) -> list[str]:
+    return list(dict.fromkeys(
+        re.findall(r"[a-z0-9]+", text.casefold()) + build_cjk_bigrams(text).split()
+    ))[:64]
+
+
+def _fts_query(text: str, operator: str = "OR") -> str:
+    return (" " + operator + " ").join(
+        '"' + token.replace('"', '""') + '"' for token in _search_tokens(text)
+    )
 
 
 def _utc(value: str | None = None) -> str:
@@ -111,16 +142,17 @@ class RadarRepository:
         return SourceOut(**data)
 
     @staticmethod
-    def _item(row: sqlite3.Row, rules=()) -> ItemOut:
+    def _item(row: sqlite3.Row) -> ItemOut:
         data = dict(row)
         data["tags"] = json.loads(data.pop("tags_json"))
-        data["muted_by"] = match_mute_rules(data["title"], data["tags"], rules)
+        data["muted_by"] = json.loads(data.pop("muted_by_json"))
         return ItemOut(**data)
 
     def init_db(self, seed_defaults: bool = True) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         def initialize(connection):
+            needs_backfill = False
             source_schema = """CREATE TABLE IF NOT EXISTS sources (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -184,10 +216,14 @@ class RadarRepository:
                 ("items", "canonical_url_version", "INTEGER NOT NULL DEFAULT 1"),
                 ("items", "score_cache_key", "TEXT NOT NULL DEFAULT ''"),
                 ("items", "score_mode", "TEXT NOT NULL DEFAULT 'rule'"),
+                ("items", "is_muted", "INTEGER NOT NULL DEFAULT 0"),
+                ("items", "muted_by_json", "TEXT NOT NULL DEFAULT '[]'"),
             ):
                 columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                    if column in {"is_muted", "muted_by_json"}:
+                        needs_backfill = True
             connection.execute("""UPDATE sources SET last_success_at=last_fetched_at
                 WHERE last_success_at IS NULL AND last_fetched_at IS NOT NULL
                 AND last_error IS NULL""")
@@ -196,6 +232,32 @@ class RadarRepository:
             connection.execute("""CREATE TABLE IF NOT EXISTS mute_rules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL,
                 normalized_keyword TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
+            needs_backfill = needs_backfill or not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='items_fts'"
+            ).fetchone() or not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='item_tags'"
+            ).fetchone()
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_items_source_id ON items(source_id)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_items_relevance ON items("
+                               "score DESC, COALESCE(published_at, fetched_at) DESC, id DESC)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_items_latest ON items("
+                               "COALESCE(published_at, fetched_at) DESC, score DESC, id DESC)")
+            connection.execute("""CREATE TABLE IF NOT EXISTS item_tags (
+                item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                norm_tag TEXT NOT NULL, PRIMARY KEY(item_id, norm_tag))""")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_item_tags_norm "
+                               "ON item_tags(norm_tag, item_id)")
+            connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+                item_id UNINDEXED, title, summary, tags_text, content_text, cjk_bigrams,
+                tokenize='unicode61')""")
+            connection.execute("""CREATE TRIGGER IF NOT EXISTS items_fts_delete AFTER DELETE ON items
+                BEGIN DELETE FROM items_fts WHERE rowid=old.id; END""")
+            if needs_backfill:
+                rules = self._rules(connection)
+                cursor = connection.execute("SELECT id FROM items")
+                while batch := cursor.fetchmany(250):
+                    for row in batch:
+                        self._sync_item_indexes(connection, row["id"], rules)
             connection.execute("CREATE INDEX IF NOT EXISTS idx_items_fetched ON items(fetched_at)")
             for column in ("canonical_url", "score_cache_key"):
                 connection.execute(f"CREATE INDEX IF NOT EXISTS idx_items_{column} ON items({column})")
@@ -237,28 +299,48 @@ class RadarRepository:
         self, *, question: str = "", category: str | None = None,
         source_id: int | None = None, limit: int = 8,
     ) -> list[ItemOut]:
-        clauses, params = [], []
+        conditions, params = ["i.is_dismissed=0", "i.is_muted=0"], []
         if category:
-            clauses.append("s.category = ?")
+            conditions.append("s.category=?")
             params.append(category)
         if source_id is not None:
-            clauses.append("i.source_id = ?")
+            conditions.append("i.source_id=?")
             params.append(source_id)
-        where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        with closing(self._connect()) as connection:
-            rows = connection.execute(
-                ITEM_SELECT + where + ITEM_ORDER + " LIMIT 60", params
-            ).fetchall()
-            items = [self._item(row) for row in rows]
-        tokens = set(re.findall(r"[a-z0-9]{2,}", question.lower()))
-        for phrase in re.findall(r"[\u4e00-\u9fff]+", question):
-            tokens.update(phrase[index:index + 2] for index in range(len(phrase) - 1))
+        where = " WHERE " + " AND ".join(conditions)
+        limit = max(1, min(limit, 15))
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN")
+            match = _fts_query(question)
+            if match:
+                rows = connection.execute(
+                    ITEM_FULL_SELECT + " JOIN items_fts ON items_fts.rowid=i.id" + where +
+                    " AND items_fts MATCH ? ORDER BY bm25(items_fts), " + ITEM_ORDER + " LIMIT ?",
+                    [*params, match, limit],
+                ).fetchall()
+                if rows:
+                    return [self._item(row) for row in rows]
+            tokens = _search_tokens(question) or ([question.strip()] if question.strip() else [])
+            if tokens:
+                likes = " OR ".join(
+                    "(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' "
+                    "OR i.tags_json LIKE ? ESCAPE '\\' "
+                    "OR i.raw_content LIKE ? ESCAPE '\\' OR i.full_content LIKE ? ESCAPE '\\')"
+                    for _ in tokens
+                )
+                values = [self._like(token) for token in tokens for _ in range(5)]
+                rows = connection.execute(
+                    ITEM_FULL_SELECT + where + " AND (" + likes + ") ORDER BY " +
+                    ITEM_ORDER + " LIMIT ?", [*params, *values, limit],
+                ).fetchall()
+                if rows:
+                    return [self._item(row) for row in rows]
+            return [self._item(row) for row in connection.execute(
+                ITEM_FULL_SELECT + where + " ORDER BY " + ITEM_ORDER + " LIMIT ?", [*params, limit]
+            )]
 
-        def relevance(item: ItemOut) -> int:
-            text = " ".join((item.title, item.summary, *item.tags, item.raw_content[:500], item.full_content[:500])).lower()
-            return sum(token in text for token in tokens) * 3 + item.score
-
-        return sorted(items, key=relevance, reverse=True)[:max(1, min(limit, 15))]
+    @staticmethod
+    def _like(text: str) -> str:
+        return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
     def get_source(self, source_id: int) -> SourceOut | None:
         with closing(self._connect()) as connection:
@@ -375,24 +457,39 @@ class RadarRepository:
                     if row else None)
 
     @staticmethod
-    def _fold_items(items: list[ItemOut]) -> list[ItemOut]:
-        representatives: dict[str, ItemOut] = {}
-        folded = []
-        for item in items:
-            representative = representatives.get(item.canonical_url) if item.canonical_url else None
-            if representative is None:
-                folded.append(item)
-                if item.canonical_url:
-                    representatives[item.canonical_url] = item
-            else:
-                representative.duplicate_count += 1
-                representative.related_sources.append(RelatedSource(
-                    item_id=item.id, **item.model_dump(include={
-                        "source_id", "source_name", "source_type", "source_category",
-                        "url", "published_at", "fetched_at",
-                    }),
-                ))
-        return folded
+    def _sync_item_indexes(connection, item_id: int, rules: list[MuteRuleOut]) -> None:
+        row = connection.execute(
+            "SELECT title, summary, tags_json, raw_content, full_content FROM items WHERE id=?",
+            (item_id,),
+        ).fetchone()
+        if row is None:
+            return
+        tags = json.loads(row["tags_json"])
+        muted = match_mute_rules(row["title"], tags, rules)
+        connection.execute("UPDATE items SET is_muted=?, muted_by_json=? WHERE id=?",
+                           (bool(muted), json.dumps(muted, ensure_ascii=False), item_id))
+        connection.execute("DELETE FROM item_tags WHERE item_id=?", (item_id,))
+        connection.executemany("INSERT INTO item_tags(item_id,norm_tag) VALUES (?,?)",
+                               [(item_id, tag) for tag in {t.strip().casefold() for t in tags}])
+        content = row["raw_content"] + " " + row["full_content"]
+        tags_text = " ".join(tags)
+        connection.execute("DELETE FROM items_fts WHERE rowid=?", (item_id,))
+        connection.execute(
+            "INSERT INTO items_fts(rowid,item_id,title,summary,tags_text,content_text,cjk_bigrams) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (item_id, item_id, row["title"], row["summary"], tags_text, content,
+             build_cjk_bigrams(" ".join((row["title"], row["summary"], tags_text, content)))),
+        )
+
+    def _refresh_visibility(self, connection) -> None:
+        rules = self._rules(connection)
+        cursor = connection.execute("SELECT id, title, tags_json FROM items")
+        while batch := cursor.fetchmany(250):
+            values = []
+            for row in batch:
+                muted = match_mute_rules(row["title"], json.loads(row["tags_json"]), rules)
+                values.append((bool(muted), json.dumps(muted, ensure_ascii=False), row["id"]))
+            connection.executemany("UPDATE items SET is_muted=?,muted_by_json=? WHERE id=?", values)
 
     def insert_items(self, items: list[ItemCreate]) -> int:
         if not items:
@@ -419,16 +516,21 @@ class RadarRepository:
         ]
 
         def insert(connection):
-            before = connection.total_changes
-            connection.executemany(
-                """INSERT INTO items
-                (source_id,fingerprint,title,url,raw_content,summary,score,tags_json,
-                 published_at,fetched_at,canonical_url,canonical_url_version,score_cache_key,score_mode)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(source_id,fingerprint) DO NOTHING""",
-                rows,
-            )
-            return connection.total_changes - before
+            inserted = 0
+            rules = self._rules(connection)
+            for row in rows:
+                cursor = connection.execute(
+                    """INSERT INTO items
+                    (source_id,fingerprint,title,url,raw_content,summary,score,tags_json,
+                     published_at,fetched_at,canonical_url,canonical_url_version,score_cache_key,score_mode)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(source_id,fingerprint) DO NOTHING RETURNING id""", row,
+                )
+                added = cursor.fetchone()
+                if added:
+                    inserted += 1
+                    self._sync_item_indexes(connection, added[0], rules)
+            return inserted
 
         return self._write(insert)
 
@@ -441,6 +543,7 @@ class RadarRepository:
         sort_by: ItemSortBy = "relevance",
         tag: str | None = None,
         dedup: bool = True,
+        include_content: bool = False,
         min_score: int = 0,
         is_read: bool | None = None,
         is_starred: bool | None = None,
@@ -450,8 +553,10 @@ class RadarRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[ItemOut], int]:
-        conditions = ["i.score >= ?"]
-        params = [min_score]
+        # Scores are constrained to 1..10; a redundant lower bound makes SQLite
+        # prefer the score index even when the latest index can satisfy ordering.
+        conditions = ["i.score >= ?"] if min_score > 1 else ["1=1"]
+        params = [min_score] if min_score > 1 else []
         for key, value in (
             ("source_id", source_id),
             ("is_read", is_read),
@@ -466,32 +571,69 @@ class RadarRepository:
         if since is not None:
             conditions.append("i.fetched_at >= ?")
             params.append(_utc(since))
-        if q:
-            conditions.append("(i.title LIKE ? OR i.summary LIKE ?)")
-            params.extend([f"%{q}%", f"%{q}%"])
-        where = " WHERE " + " AND ".join(conditions)
+        if noise_mode == "dismissed":
+            conditions.append("i.is_dismissed=1")
+        elif noise_mode == "muted":
+            conditions.extend(["i.is_dismissed=0", "i.is_muted=1"])
+        elif is_starred is not True:
+            conditions.extend(["i.is_dismissed=0", "i.is_muted=0"])
+        norm_tag = (tag or "").strip().casefold()
+        if norm_tag:
+            conditions.append("EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id=i.id AND t.norm_tag=?)")
+            params.append(norm_tag)
+        order = ("i.score DESC, i.id DESC" if score_order else
+                 "COALESCE(i.published_at, i.fetched_at) DESC, i.score DESC, i.id DESC"
+                 if sort_by == "latest" else ITEM_ORDER)
+        fold = dedup and source_id is None and noise_mode == "active" and is_starred is not True
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
-            rules = self._rules(connection)
-            rows = connection.execute(
-                ITEM_SELECT + where + (" ORDER BY i.score DESC, i.id DESC" if score_order else
-                    " ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.score DESC, i.id DESC"
-                    if sort_by == "latest" else ITEM_ORDER), params,
-            ).fetchall()
-            items = [self._item(row, rules) for row in rows]
-            if noise_mode == "dismissed":
-                items = [item for item in items if item.is_dismissed]
-            elif noise_mode == "muted":
-                items = [item for item in items if not item.is_dismissed and item.muted_by]
-            elif is_starred is not True:
-                items = [item for item in items if not item.is_dismissed and not item.muted_by]
-            norm_tag = (tag or "").strip().casefold()
-            if norm_tag:
-                items = [item for item in items if any(t.strip().casefold() == norm_tag for t in item.tags)]
-            if dedup and source_id is None and noise_mode == "active" and is_starred is not True:
-                items = self._fold_items(items)
-            offset = max(0, offset)
-            return items[offset:offset + max(0, min(limit, 200))], len(items)
+            if q and q.strip():
+                match = _fts_query(q, "AND")
+                if match and connection.execute(
+                    "SELECT 1" + ITEM_FROM + " WHERE " + " AND ".join(conditions) +
+                    " AND i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) LIMIT 1",
+                    [*params, match],
+                ).fetchone():
+                    conditions.append("i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
+                    params.append(match)
+                else:
+                    conditions.append("(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' "
+                                      "OR i.tags_json LIKE ? ESCAPE '\\' "
+                                      "OR i.raw_content LIKE ? ESCAPE '\\' "
+                                      "OR i.full_content LIKE ? ESCAPE '\\')")
+                    params.extend([self._like(q.strip())] * 5)
+            return self._item_page(connection, conditions, params, order, fold,
+                                   include_content, limit, offset)
+
+    def _item_page(self, connection, conditions, params, order, fold, include_content, limit, offset):
+        where = " WHERE " + " AND ".join(conditions)
+        select = ITEM_FULL_SELECT if include_content else ITEM_LIST_SELECT
+        if fold:
+            cte = ("WITH ranked AS (SELECT i.id, ROW_NUMBER() OVER (PARTITION BY " + ITEM_GROUP +
+                   " ORDER BY " + order + ") AS rn, COUNT(*) OVER (PARTITION BY " + ITEM_GROUP +
+                   ") AS duplicate_count" + ITEM_FROM + where + ") ")
+            total = connection.execute(cte + "SELECT COUNT(*) FROM ranked WHERE rn=1", params).fetchone()[0]
+            query = (cte + select.replace("SELECT ", "SELECT r.duplicate_count, ", 1) +
+                     " JOIN ranked r ON r.id=i.id WHERE r.rn=1 ORDER BY " + order)
+        else:
+            total = connection.execute("SELECT COUNT(*)" + ITEM_FROM + where, params).fetchone()[0]
+            query = select + where + " ORDER BY " + order
+        rows = connection.execute(query + " LIMIT ? OFFSET ?",
+                                  [*params, max(0, min(limit, 200)), max(0, offset)]).fetchall()
+        items = [self._item(row) for row in rows]
+        groups = {item.canonical_url: item for item in items if item.duplicate_count > 1}
+        if groups:
+            related = connection.execute(
+                "SELECT i.id AS item_id, i.canonical_url, i.source_id, s.name AS source_name, "
+                "s.type AS source_type, s.category AS source_category, i.url, i.published_at, i.fetched_at" +
+                ITEM_FROM + where + " AND i.canonical_url IN (" + ",".join("?" for _ in groups) +
+                ") ORDER BY " + order, [*params, *groups],
+            )
+            for row in related:
+                representative = groups[row["canonical_url"]]
+                if row["item_id"] != representative.id:
+                    representative.related_sources.append(RelatedSource(**dict(row)))
+        return items, total
 
     @staticmethod
     def _rules(connection) -> list[MuteRuleOut]:
@@ -516,20 +658,24 @@ class RadarRepository:
                 )
             except sqlite3.IntegrityError as error:
                 raise DuplicateMuteRuleError("该屏蔽词已存在") from error
+            self._refresh_visibility(connection)
             return MuteRuleOut(**dict(connection.execute(
                 "SELECT * FROM mute_rules WHERE id=?", (cursor.lastrowid,)
             ).fetchone()))
         return self._write(create)
 
     def delete_mute_rule(self, rule_id: int) -> bool:
-        return self._write(lambda connection: connection.execute(
-            "DELETE FROM mute_rules WHERE id=?", (rule_id,)
-        ).rowcount > 0)
+        def delete(connection):
+            deleted = connection.execute("DELETE FROM mute_rules WHERE id=?", (rule_id,)).rowcount > 0
+            if deleted:
+                self._refresh_visibility(connection)
+            return deleted
+        return self._write(delete)
 
     def get_item(self, item_id: int) -> ItemOut | None:
         with closing(self._connect()) as connection:
-            row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-            return self._item(row, self._rules(connection)) if row else None
+            row = connection.execute(ITEM_FULL_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
+            return self._item(row) if row else None
 
     def _update_item(self, item_id: int, fields: dict) -> ItemOut | None:
         def update(connection):
@@ -537,8 +683,10 @@ class RadarRepository:
                 "UPDATE items SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
                 (*fields.values(), item_id),
             )
-            row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-            return self._item(row, self._rules(connection)) if row else None
+            if fields.keys() & {"summary", "tags_json", "full_content"}:
+                self._sync_item_indexes(connection, item_id, self._rules(connection))
+            row = connection.execute(ITEM_FULL_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
+            return self._item(row) if row else None
         return self._write(update)
 
     def update_item_full_content(self, item_id: int, full_content: str) -> ItemOut | None:
@@ -576,8 +724,8 @@ class RadarRepository:
                     "UPDATE items SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
                     (*fields.values(), item_id),
                 )
-            row = connection.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-            return self._item(row, self._rules(connection)) if row else None
+            row = connection.execute(ITEM_FULL_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
+            return self._item(row) if row else None
 
         return self._write(update)
 
@@ -587,15 +735,17 @@ class RadarRepository:
         since = _utc(since_utc)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
-            rules = self._rules(connection)
-            items = [self._item(row, rules) for row in connection.execute(
-                ITEM_SELECT + " WHERE i.fetched_at>=?" + ITEM_ORDER, (since,)
-            )]
-            items = [item for item in items if not item.is_dismissed and not item.muted_by]
-            items = self._fold_items(items)
-            high = [item for item in items if item.score >= min_score]
-            return {
-                "date": date_str, "since_utc": since_utc,
-                "total_today": len(items), "high_score_count": len(high),
-                "top_items": high[:max(0, min(top_limit, 20))],
-            }
+            conditions = ["i.fetched_at>=?", "i.is_dismissed=0", "i.is_muted=0"]
+            params = [since]
+            cte = ("WITH ranked AS (SELECT i.score, ROW_NUMBER() OVER (PARTITION BY " +
+                   ITEM_GROUP + " ORDER BY " + ITEM_ORDER + ") AS rn" + ITEM_FROM +
+                   " WHERE " + " AND ".join(conditions) + ") ")
+            counts = connection.execute(
+                cte + "SELECT COUNT(*), COALESCE(SUM(score>=?),0) FROM ranked WHERE rn=1",
+                [*params, min_score],
+            ).fetchone()
+            top, _ = self._item_page(connection, [*conditions, "i.score>=?"],
+                                     [*params, min_score], ITEM_ORDER, True, False,
+                                     max(0, min(top_limit, 20)), 0)
+            return {"date": date_str, "since_utc": since_utc, "total_today": counts[0],
+                    "high_score_count": counts[1], "top_items": top}

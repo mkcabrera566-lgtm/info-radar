@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react'
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
 import { EyeOff, ArrowUpRight, BookOpen, CheckCheck, Copy, LoaderCircle, Sparkles, Star } from 'lucide-react'
 import { api, relativeTime, type DigestToday, type CopilotScope, type Item, type Source } from '../api/client'
 import { SourceTypeIcon, sourceTypeLabel, scoreBadgeStyle } from './shared'
@@ -61,6 +61,8 @@ export default function ReaderPane({
   onItemUpdated,
   onContextLoaded,
 }: Props) {
+  const referenceVersion = useRef(0)
+  useEffect(() => { referenceVersion.current++ }, [selectedItem?.id, category, sourceId])
   return (
     <aside className={`hidden min-w-[360px] flex-col overflow-hidden rounded-[22px] bg-white ring-1 ring-[#e3e7ed]/80 lg:flex ${expandedItemId === selectedItem?.id && paneMode === 'reader' ? 'w-[68%] max-w-[960px]' : 'w-[42%] max-w-[540px]'}`}>
       <div className="flex shrink-0 gap-1 border-b border-[#edf1f7] p-3" aria-label="阅读面板模式">
@@ -77,10 +79,21 @@ export default function ReaderPane({
           extracting={!!selectedItem && pending.has(`extract-${selectedItem.id}`)} onExtract={handleExtractItem}
           onContextLoaded={onContextLoaded}
           scope={copilotScope} setScope={setCopilotScope} focusToken={copilotFocus}
-          visible={paneMode === 'copilot'} onReference={(reference) => {
+          visible={paneMode === 'copilot'} onReference={async (reference) => {
+            const version = ++referenceVersion.current
             const item = selectedItem?.id === reference.id ? selectedItem : items.find((entry) => entry.id === reference.id)
             if (item) { handleSelectItem(item); setPaneMode('reader') }
-            else if (/^https?:\/\//i.test(reference.url)) window.open(reference.url, '_blank', 'noopener,noreferrer')
+            else {
+              try {
+                const detail = await api.getItem(reference.id)
+                if (version !== referenceVersion.current) return
+                handleSelectItem(detail); setPaneMode('reader')
+              } catch {
+                if (version === referenceVersion.current && /^https?:\/\//i.test(reference.url)) {
+                  window.open(reference.url, '_blank', 'noopener,noreferrer')
+                }
+              }
+            }
           }} />
       </div>
       {paneMode === 'reader' && (selectedItem ? (

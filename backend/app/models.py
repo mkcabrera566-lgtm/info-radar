@@ -115,6 +115,8 @@ class RelatedSource(BaseModel):
 
 
 class ItemOut(BaseModel):
+    has_full_content: bool = False
+    has_deep_analysis: bool = False
     canonical_url: str = ""
     duplicate_count: int = 1
     related_sources: list[RelatedSource] = Field(default_factory=list)
@@ -137,6 +139,13 @@ class ItemOut(BaseModel):
     fetched_at: str
     is_read: bool
     is_starred: bool
+
+    def __eq__(self, other: object) -> bool:
+        # Equality of API items follows their public representation; raw_content
+        # is internal evidence and is deliberately absent from lightweight rows.
+        if not isinstance(other, ItemOut):
+            return NotImplemented
+        return self.model_dump() == other.model_dump()
 
 
 ItemSortBy = Literal["relevance", "latest"]

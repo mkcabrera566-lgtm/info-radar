@@ -382,6 +382,8 @@ def test_items_contract_filters_flags_and_cascade(client, repo):
     ]
     item = response["items"][0]
     assert set(item) == {
+        "has_full_content",
+        "has_deep_analysis",
         "canonical_url",
         "duplicate_count",
         "related_sources",
@@ -1122,7 +1124,7 @@ def test_copilot_feed_relevance_filters_and_ties(client, repo, copilot_item):
             "scope": "feed", "category": " 人工智能 ", "question": question,
         }).json()
         assert result["references"][0]["id"] == copilot_item.id
-        assert len(result["references"]) == 2
+        assert len(result["references"]) == 1
         assert all(ref["source_category"] == "人工智能" for ref in result["references"])
         assert "高频标签：" in result["answer"] and "[1]" in result["answer"]
     result = client.post("/api/copilot/chat", json={
@@ -1190,13 +1192,15 @@ def test_copilot_search_candidate_cap_limits_and_context_fields(repo):
             raw_content="bodymatch" if index == 3 else "x" * 500 + "hiddenmatch",
         ) for index in range(65)
     ])
-    ordered, _ = repo.list_items(score_order=True, limit=200)
-    candidates = ordered[:60]
+    candidates, _ = repo.list_items(score_order=True, limit=200, include_content=True)
     assert repo.search_context_items(question="", limit=99) == candidates[:15]
     assert repo.search_context_items(question="", limit=-1) == candidates[:1]
-    # These low-id matches lie outside the first 60 candidates and must not be promoted.
+    # Matching evidence is retrieved across the corpus, including low-id rows.
     for question in ["summarymatch", "tagmatch", "bodymatch", "hiddenmatch"]:
-        assert repo.search_context_items(question=question) == candidates[:8]
+        results = repo.search_context_items(question=question)
+        assert results
+        assert all(question in " ".join((item.summary, *item.tags, item.raw_content))
+                   for item in results)
     # Source and category constraints apply together; use a separate source to inspect each field.
     filtered = repo.create_source("字段信源", "rss", {}, category="检索测试")
     repo.insert_items([ItemCreate(
