@@ -21,6 +21,60 @@ def test_disabled_source_cannot_be_fetched(client, repo):
     assert "已停用" in response.json()["detail"]
 
 
+def test_topics_and_feedback_api(client, repo):
+    created = client.post("/api/topics", json={"name": " 研究 ", "keywords": ["AI"]})
+    assert created.status_code == 201
+    topic = created.json()
+    assert topic["name"] == "研究" and topic["version"] == 1
+    assert client.get("/api/topics").json() == [topic]
+    assert client.post("/api/topics", json={"name": "研究"}).status_code == 409
+    assert client.patch(f"/api/topics/{topic['id']}", json={"question": "长期问题"}).json()["version"] == 2
+    assert client.patch("/api/topics/999", json={"name": "不存在"}).status_code == 404
+    assert client.get("/api/items?topic_id=999").status_code == 404
+    source = repo.create_source("源", "rss", {})
+    body = {"scope": "topic", "scope_id": topic["id"], "target_type": "tag",
+            "target_value": "Rust", "sentiment": "boost", "reason": "研究需要"}
+    response = client.post("/api/feedback-rules", json=body)
+    assert response.status_code == 201
+    rule = response.json()
+    assert client.get(f"/api/feedback-rules?scope=topic&scope_id={topic['id']}").json() == [rule]
+    assert client.post("/api/feedback-rules", json={**body, "target_value": " RUST "}).status_code == 409
+    assert client.post("/api/feedback-rules", json={**body, "scope_id": 999}).status_code == 404
+    for change in [{"scope": "global"}, {"scope_id": None}, {"target_value": " "},
+                   {"sentiment": "bad"}, {"reason": "长" * 121},
+                   {"target_type": "source", "target_value": "abc"}]:
+        assert client.post("/api/feedback-rules", json={**body, **change}).status_code == 422
+    assert client.post("/api/feedback-rules", json={**body, "target_type": "source",
+                                                       "target_value": "999"}).status_code == 404
+    assert client.delete(f"/api/feedback-rules/{rule['id']}").json() == {"deleted": True}
+    assert client.delete(f"/api/feedback-rules/{rule['id']}").status_code == 404
+    client.post("/api/feedback-rules", json=body)
+    assert client.delete(f"/api/topics/{topic['id']}").json() == {"deleted": True}
+    assert client.get("/api/feedback-rules").json() == []
+    assert client.delete(f"/api/topics/{topic['id']}").status_code == 404
+    for payload in [{"name": " "}, {"name": "名" * 61}, {"name": "合法", "keywords": [""]}]:
+        assert client.post("/api/topics", json=payload).status_code == 422
+    assert source.id > 0
+
+
+def test_pinned_reader_ranking_context(client, repo):
+    source = repo.create_source("源", "rss", {})
+    repo.insert_items([ItemCreate(source_id=source.id, fingerprint="pinned", title="AI",
+                                 score=5, url="https://pinned/a")])
+    item = repo.list_items()[0][0]
+    topic = repo.create_topic(name="研究", keywords=["AI"])
+    body = {"scope": "topic", "scope_id": topic.id, "target_type": "source",
+            "target_value": str(source.id), "sentiment": "boost"}
+    rule = client.post("/api/feedback-rules", json=body).json()
+    url = f"/api/items/{item.id}?topic_id={topic.id}"
+    assert client.get(url).json()["effective_score"] == 9
+    assert client.get(f"/api/items/{item.id}").json()["effective_score"] == 5
+    client.delete(f"/api/feedback-rules/{rule['id']}")
+    assert client.get(url).json()["effective_score"] == 7
+    client.patch(f"/api/topics/{topic.id}", json={"keywords": []})
+    assert client.get(url).json()["effective_score"] == 5
+
+
 def test_source_health_migration_and_backoff(tmp_path):
     path = tmp_path / "health.db"
     with sqlite3.connect(path) as connection:
@@ -382,6 +436,8 @@ def test_items_contract_filters_flags_and_cascade(client, repo):
     ]
     item = response["items"][0]
     assert set(item) == {
+        "effective_score",
+        "score_reasons",
         "has_full_content",
         "has_deep_analysis",
         "canonical_url",

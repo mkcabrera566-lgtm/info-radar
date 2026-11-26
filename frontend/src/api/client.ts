@@ -1,4 +1,21 @@
 export type ItemSortBy = 'relevance' | 'latest'
+export type FeedbackScope = 'global' | 'topic' | 'source'
+export type FeedbackTargetType = 'tag' | 'keyword' | 'source'
+export type FeedbackSentiment = 'boost' | 'demote'
+export interface TopicCreate {
+  name: string; question?: string; keywords?: string[]; exclude_keywords?: string[]
+  preferred_source_ids?: number[]; enabled?: boolean
+}
+export interface Topic extends Required<TopicCreate> {
+  id: number; version: number; created_at: string; updated_at: string
+}
+export interface FeedbackRuleCreate {
+  scope: FeedbackScope; scope_id?: number | null; target_type: FeedbackTargetType
+  target_value: string; sentiment: FeedbackSentiment; reason?: string
+}
+export interface FeedbackRule extends Omit<FeedbackRuleCreate, 'scope_id' | 'reason'> {
+  id: number; scope_id: number | null; reason: string; created_at: string
+}
 export type NoiseMode = 'active' | 'dismissed' | 'muted'
 export interface MuteRule { id: number; keyword: string; created_at: string }
 export type SourceType = 'rss' | 'github_releases' | 'hackernews' | 'github_trending'
@@ -27,6 +44,7 @@ export interface RelatedSource {
   source_category: string; url: string; published_at: string | null; fetched_at: string
 }
 export interface Item {
+  effective_score: number; score_reasons: string[]
   has_full_content: boolean; has_deep_analysis: boolean
   canonical_url: string; duplicate_count: number; related_sources: RelatedSource[]
   is_dismissed: boolean; muted_by: string[]
@@ -42,6 +60,7 @@ export interface FetchRunResult {
   errors: Array<{ source_id: number; error: string }>
 }
 export interface ItemQuery {
+  topic_id?: number
   include_content?: boolean
   dedup?: boolean
   sort_by?: ItemSortBy; tag?: string
@@ -60,6 +79,17 @@ async function request<T>(path: string, init?: RequestInit, text = false): Promi
   return (text ? response.text() : response.json()) as Promise<T>
 }
 export const api = {
+  topics: () => request<Topic[]>('/topics'),
+  createTopic: (body: TopicCreate) => request<Topic>('/topics', { method: 'POST', body: JSON.stringify(body) }),
+  updateTopic: (id: number, body: Partial<TopicCreate>) => request<Topic>(`/topics/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteTopic: (id: number) => request<{ deleted: true }>(`/topics/${id}`, { method: 'DELETE' }),
+  feedbackRules: (query: { scope?: FeedbackScope; scope_id?: number } = {}) => {
+    const params = new URLSearchParams()
+    Object.entries(query).forEach(([key, value]) => { if (value !== undefined) params.set(key, String(value)) })
+    return request<FeedbackRule[]>(`/feedback-rules?${params}`)
+  },
+  createFeedbackRule: (body: FeedbackRuleCreate) => request<FeedbackRule>('/feedback-rules', { method: 'POST', body: JSON.stringify(body) }),
+  deleteFeedbackRule: (id: number) => request<{ deleted: true }>(`/feedback-rules/${id}`, { method: 'DELETE' }),
   exportOpml: () => request<string>('/sources/export/opml', undefined, true),
   importOpml: (opml: string) => request<ImportSourcesResult>('/sources/import/opml', { method: 'POST', body: JSON.stringify({ opml }) }),
   exportSourcesJson: () => request<SourcesExport>('/sources/export/json'),
@@ -77,7 +107,7 @@ export const api = {
     Object.entries(query).forEach(([key, value]) => { if (value !== undefined) params.set(key, String(value)) })
     return request<{ items: Item[]; total: number }>(`/items?${params}`, { signal })
   },
-  getItem: (id: number) => request<Item>(`/items/${id}`),
+  getItem: (id: number, topicId?: number) => request<Item>(`/items/${id}${topicId === undefined ? '' : `?topic_id=${topicId}`}`),
   updateItem: (id: number, body: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean }) => request<Item>(`/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   extractItem: (id: number, force = false) => request<Item>(`/items/${id}/extract`, { method: 'POST', body: JSON.stringify({ force }) }),
   analyzeItem: (id: number, force = false) => request<Item>(`/items/${id}/analyze`, { method: 'POST', body: JSON.stringify({ force }) }),

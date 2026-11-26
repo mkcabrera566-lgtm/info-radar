@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.collectors.base import CANONICAL_URL_VERSION
 from app.config import settings
 from app.models import ScoreMode
+from app.services.ranking import keyword_matches_text
 
 logger = logging.getLogger(__name__)
 SCORE_PROMPT_VERSION = "v1"
@@ -17,7 +18,7 @@ SCORE_PROMPT_VERSION = "v1"
 
 def build_score_cache_key(
     canonical_url: str, title: str, raw_content: str, keywords: list[str], *,
-    model: str, expected_mode: ScoreMode,
+    model: str, expected_mode: ScoreMode, topic_profile_hash: str = "",
 ) -> str:
     def digest(value):
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -26,6 +27,8 @@ def build_score_cache_key(
     payload = [canonical_url, CANONICAL_URL_VERSION, digest(title.strip()),
                digest(raw_content.strip()), digest(json.dumps(normalized, ensure_ascii=False)),
                model if expected_mode == "llm" else "rule", SCORE_PROMPT_VERSION, expected_mode]
+    if topic_profile_hash:
+        payload.append(topic_profile_hash)
     return digest(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
@@ -44,7 +47,7 @@ def _rule_score(title: str, raw_content: str, keywords: list[str]) -> ScoreResul
     text = f"{title}\n{raw_content}".casefold()
     tags = list(
         dict.fromkeys(
-            word.strip() for word in keywords if word.strip() and word.strip().casefold() in text
+            word.strip() for word in keywords if keyword_matches_text(word, text)
         )
     )
     summary = " ".join((raw_content or title).split())[:300]

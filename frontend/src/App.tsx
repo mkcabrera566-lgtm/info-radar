@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Radio, RefreshCw, Search, X } from 'lucide-react'
-import { api, type DigestToday, type CopilotScope, type Item, type ItemQuery, type ItemSortBy, type MuteRule, type Source } from './api/client'
+import { api, type DigestToday, type CopilotScope, type Item, type ItemQuery, type ItemSortBy, type MuteRule, type Source, type Topic, type FeedbackRule, type FeedbackRuleCreate } from './api/client'
 import { VIEWS, type View, PAGE_SIZE, getErrorMessage } from './components/shared'
 
+import TopicModal from './components/TopicModal'
 import SourceSidebar from './components/SourceSidebar'
 import FeedList from './components/FeedList'
 import ReaderPane from './components/ReaderPane'
@@ -11,6 +12,27 @@ import SourceModal from './components/SourceModal'
 import SourceImportExportModal from './components/SourceImportExportModal'
 
 export default function App() {
+  const [topics, setTopics] = useState<Topic[]>([])
+  const [topicId, setTopicId] = useState<number>()
+  const [topicsRevision, setTopicsRevision] = useState(0)
+  const [feedbackRevision, setFeedbackRevision] = useState(0)
+  const [feedbackRules, setFeedbackRules] = useState<FeedbackRule[]>([])
+  const [undoFeedback, setUndoFeedback] = useState<FeedbackRule[]>([])
+  const [topicModalOpen, setTopicModalOpen] = useState(false)
+  const [editingTopic, setEditingTopic] = useState<Topic | null>(null)
+  const closeTopic = useRef(() => setTopicModalOpen(false)).current
+  const refreshFeedback = () => { setFeedbackRevision(v => v + 1); setItemsRevision(v => v + 1) }
+  const refreshTopics = () => { setTopicsRevision(v => v + 1); setItemsRevision(v => v + 1) }
+  const createFeedback = (body: FeedbackRuleCreate) => runAction('feedback-create', async () => {
+    const rule = await api.createFeedbackRule(body)
+    setUndoFeedback(previous => [...previous, rule])
+    refreshFeedback()
+  })
+  const revokeFeedback = (id: number) => runAction(`feedback-${id}`, async () => {
+    await api.deleteFeedbackRule(id)
+    setUndoFeedback(previous => previous.filter(rule => rule.id !== id))
+    refreshFeedback()
+  })
   const [filterOpen, setFilterOpen] = useState(false)
   const [muteRules, setMuteRules] = useState<MuteRule[]>([])
   const [undoItems, setUndoItems] = useState<Item[]>([])
@@ -183,9 +205,35 @@ export default function App() {
     return () => { active = false }
   }, [rulesRevision])
 
+  useEffect(() => {
+    let active = true
+    api.topics().then(value => { if (active) setTopics(value) })
+      .catch(e => { if (active) setToast(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [topicsRevision])
+
+  useEffect(() => {
+    let active = true
+    api.feedbackRules().then(value => { if (active) setFeedbackRules(value) })
+      .catch(e => { if (active) setToast(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [feedbackRevision])
+
+  useEffect(() => {
+    const current = activeItemRef.current
+    if (!current) return
+    let active = true
+    void api.getItem(current.id, topicId).then(item => {
+      if (active && activeItemRef.current?.id === current.id) {
+        patchItem(item.id, { effective_score: item.effective_score, score_reasons: item.score_reasons })
+      }
+    }).catch(e => { if (active) setToast(getErrorMessage(e)) })
+    return () => { active = false }
+  }, [topicsRevision, feedbackRevision, topicId])
+
   // Load items list
   useEffect(() => {
-    const scope = JSON.stringify([view, category, sourceId, query, sortBy, minScore, timeRange, tag, dedup])
+    const scope = JSON.stringify([view, topicId, category, sourceId, query, sortBy, minScore, timeRange, tag, dedup])
     if (listScopeRef.current !== scope) {
       listScopeRef.current = scope
       selectReader(null)
@@ -196,7 +244,7 @@ export default function App() {
     const changesAtStart = itemChangeVersion.current
     const controller = new AbortController()
     const params: ItemQuery = {
-      sort_by: sortBy, tag, dedup,
+      topic_id: topicId, sort_by: sortBy, tag, dedup,
       min_score: view === 'today' ? Math.max(7, minScore) : minScore,
       source_id: sourceId,
       category,
@@ -243,7 +291,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [view, sourceId, category, query, page, itemsRevision, sortBy, minScore, timeRange, tag, dedup])
+  }, [view, topicId, sourceId, category, query, page, itemsRevision, sortBy, minScore, timeRange, tag, dedup])
 
   const selectedItem = activeItem?.id === selectedItemId ? activeItem : null
 
@@ -342,7 +390,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (modalOpen || sourceIoOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+      if (topicModalOpen || modalOpen || sourceIoOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       const target = event.target as HTMLElement | null
       if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')) return
       if (event.key.toLowerCase() === 'x' && selectedItem) { event.preventDefault(); void handleUpdateItem(selectedItem, { is_dismissed: true }); return }
@@ -446,6 +494,19 @@ export default function App() {
       <div className="flex min-h-0 flex-1 gap-3 px-4 pb-4">
         {/* Pane 1: Left Navigation & Sources Rail */}
         <SourceSidebar
+          onSourceDeleted={id => {
+            refreshSources(); setFeedbackRevision(v => v + 1)
+            setUndoFeedback(previous => previous.filter(rule => rule.scope !== 'source' || rule.scope_id !== id))
+          }}
+          topics={topics} topicId={topicId}
+          onTopicSelect={id => changeFilter(() => setTopicId(id))}
+          onTopicEdit={topic => { setEditingTopic(topic); setTopicModalOpen(true) }}
+          onTopicDelete={topic => void runAction(`topic-${topic.id}`, async () => {
+            await api.deleteTopic(topic.id)
+            if (topicId === topic.id) setTopicId(undefined)
+            refreshTopics(); setFeedbackRevision(v => v + 1)
+            setUndoFeedback(previous => previous.filter(rule => rule.scope !== 'topic' || rule.scope_id !== topic.id))
+          })}
           onEdit={source => { setEditingSource(source); setModalOpen(true) }}
           onImportExport={() => setSourceIoOpen(true)}
           setToast={setToast}
@@ -467,6 +528,7 @@ export default function App() {
 
         {/* Pane 2: Middle Feed Stream */}
         <FeedList
+          topic={topics.find(topic => topic.id === topicId)} onClearTopic={() => changeFilter(() => setTopicId(undefined))}
           dedup={dedup} onDedupChange={() => changeFilter(() => setDedup(value => !value))}
           dedupDisabled={sourceId !== undefined || view === 'starred'}
           sortBy={sortBy} onSortChange={value => changeFilter(() => setSortBy(value))}
@@ -502,6 +564,7 @@ export default function App() {
 
         {/* Pane 3: Right Reader & AI Summary Panel */}
         <ReaderPane
+          topicId={topicId} onFeedback={createFeedback}
           tag={tag} onTagClick={toggleTag}
           onMuteTag={onMuteTag}
           sources={sources}
@@ -530,8 +593,10 @@ export default function App() {
         />
       </div>
 
-      {filterOpen && <FilterDrawer rules={muteRules} revision={rulesRevision} onClose={closeFilter} onChanged={onNoiseChanged} />}
+      {filterOpen && <FilterDrawer feedbackRules={feedbackRules} topics={topics} sources={sources} onRevokeFeedback={revokeFeedback} pending={pending} rules={muteRules} revision={rulesRevision} onClose={closeFilter} onChanged={onNoiseChanged} />}
       {undoItems.length > 0 && <div className="fixed bottom-20 left-1/2 z-[60] flex max-h-64 -translate-x-1/2 flex-col gap-2 overflow-y-auto" aria-live="polite">{undoItems.map(item => <div key={item.id} className="flex items-center gap-3 rounded-2xl bg-[#303134] px-5 py-3 text-sm text-white"><span className="max-w-64 truncate">已隐藏该内容：{item.title}</span><button disabled={pending.has(`item-${item.id}`)} className="text-[#a8c7fa]" onClick={() => void runAction(`item-${item.id}`, async () => { await api.updateItem(item.id, { is_dismissed: false }); setUndoItems(previous => previous.filter(entry => entry.id !== item.id)); refreshContent() })}>撤销</button><button aria-label="关闭隐藏提示" onClick={() => setUndoItems(previous => previous.filter(entry => entry.id !== item.id))}><X size={14} /></button></div>)}</div>}
+      {undoFeedback.length > 0 && <div role="status" className="fixed bottom-36 left-1/2 z-[60] flex max-h-48 -translate-x-1/2 flex-col gap-2 overflow-y-auto">{undoFeedback.map(rule => <div key={rule.id} className="flex items-center gap-3 rounded-2xl bg-[#303134] px-5 py-3 text-sm text-white"><span>已{rule.sentiment === 'boost' ? '提权' : '降权'} {rule.target_type === 'source' ? sources.find(source => String(source.id) === rule.target_value)?.name ?? rule.target_value : rule.target_value}</span><button className="text-[#a8c7fa]" disabled={pending.has(`feedback-${rule.id}`)} onClick={() => void revokeFeedback(rule.id)}>撤销</button><button aria-label="关闭反馈提示" onClick={() => setUndoFeedback(previous => previous.filter(entry => entry.id !== rule.id))}><X size={14} /></button></div>)}</div>}
+      {topicModalOpen && <TopicModal topic={editingTopic} sources={sources} onClose={closeTopic} onSaved={() => { closeTopic(); refreshTopics(); setToast('研究专题已保存') }} />}
       {/* Material 3 Snackbar Toast */}
       {toast && (
         <div

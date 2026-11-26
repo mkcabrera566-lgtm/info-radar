@@ -1,11 +1,13 @@
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { EyeOff, ArrowUpRight, BookOpen, CheckCheck, Copy, LoaderCircle, Sparkles, Star } from 'lucide-react'
-import { api, relativeTime, type DigestToday, type CopilotScope, type Item, type Source } from '../api/client'
+import { api, relativeTime, type DigestToday, type CopilotScope, type Item, type Source, type FeedbackRuleCreate, type FeedbackScope } from '../api/client'
 import { SourceTypeIcon, sourceTypeLabel, scoreBadgeStyle } from './shared'
 
 import CopilotPanel from './CopilotPanel'
 
 type Props = {
+  topicId: number | undefined
+  onFeedback: (body: FeedbackRuleCreate) => Promise<void>
   tag: string | undefined
   onTagClick: (tag: string) => void
   onMuteTag: (tag: string) => Promise<void>
@@ -35,6 +37,7 @@ type Props = {
 }
 
 export default function ReaderPane({
+  topicId, onFeedback,
   tag: activeTag, onTagClick,
   onMuteTag,
   sources,
@@ -61,6 +64,11 @@ export default function ReaderPane({
   onItemUpdated,
   onContextLoaded,
 }: Props) {
+  const [feedbackTarget, setFeedbackTarget] = useState('source')
+  const [feedbackScope, setFeedbackScope] = useState<FeedbackScope>(topicId ? 'topic' : 'global')
+  const [feedbackReason, setFeedbackReason] = useState('')
+  useEffect(() => { setFeedbackScope(topicId ? 'topic' : 'global') }, [topicId])
+  useEffect(() => { setFeedbackTarget('source'); setFeedbackReason('') }, [selectedItem?.id])
   const referenceVersion = useRef(0)
   useEffect(() => { referenceVersion.current++ }, [selectedItem?.id, category, sourceId])
   return (
@@ -185,16 +193,30 @@ export default function ReaderPane({
             <h2 className="mt-4 text-[21px] leading-[1.4] font-semibold tracking-[-0.015em] text-[#1f1f1f]">
               {selectedItem.title}
             </h2>
+            <details className="my-3 rounded-2xl bg-[#f0f4f9] p-3 text-sm">
+              <summary className="cursor-pointer font-medium">排序依据 · {selectedItem.effective_score} / 10</summary>
+              <ul className="mt-2 space-y-1 text-xs text-[#5f6368]">{(selectedItem.score_reasons.length ? selectedItem.score_reasons : [`基础分 ${selectedItem.score}`]).map((reason, index) => <li key={index}>{reason}</li>)}</ul>
+            </details>
+            <fieldset className="my-3 space-y-2 rounded-2xl border border-[#e3e7ed] p-3 text-xs">
+              <legend className="px-1 font-medium">偏好反馈</legend>
+              <div className="flex flex-wrap gap-2">
+                <select aria-label="反馈目标" value={feedbackTarget} onChange={e => setFeedbackTarget(e.target.value)} className="min-w-0 max-w-full rounded-lg bg-[#f0f4f9] p-2"><option value="source">信息源：{selectedItem.source_name}</option>{selectedItem.tags.map(tag => <option key={tag} value={`tag:${tag}`}>标签：{tag}</option>)}</select>
+                <select aria-label="反馈作用域" value={feedbackScope} onChange={e => setFeedbackScope(e.target.value as FeedbackScope)} className="rounded-lg bg-[#f0f4f9] p-2"><option value="global">全局</option>{topicId !== undefined && <option value="topic">当前专题</option>}<option value="source">当前信息源</option></select>
+              </div>
+              <input aria-label="反馈原因" placeholder="原因（选填）" maxLength={120} value={feedbackReason} onChange={e => setFeedbackReason(e.target.value)} className="w-full rounded-lg bg-[#f0f4f9] p-2" />
+              <div className="flex flex-wrap gap-2">{(['boost', 'demote'] as const).map(sentiment => <button key={sentiment} disabled={pending.has('feedback-create')} className="rounded-full bg-[#d3e3fd] px-3 py-2 disabled:opacity-50" onClick={() => void onFeedback({ scope: feedbackScope, scope_id: feedbackScope === 'topic' ? topicId : feedbackScope === 'source' ? selectedItem.source_id : null, target_type: feedbackTarget === 'source' ? 'source' : 'tag', target_value: feedbackTarget === 'source' ? String(selectedItem.source_id) : feedbackTarget.slice(4), sentiment, reason: feedbackReason })}>{sentiment === 'boost' ? '多看此类 (+2)' : '少看此类 (-2)'}</button>)}</div>
+            </fieldset>
+
 
             {/* Score & Tags Row */}
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold ${scoreBadgeStyle(
-                  selectedItem.score,
+                  selectedItem.effective_score,
                 )}`}
               >
                 <Sparkles size={13} />
-                相关性 {selectedItem.score} / 10
+                相关性 {selectedItem.effective_score} / 10
               </span>
               {selectedItem.tags.map((tag, i) => (
                 <span key={`${tag}-${i}`} className="inline-flex items-center rounded-full bg-[#f0f4f9]">

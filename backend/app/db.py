@@ -1,5 +1,6 @@
 """SQLite persistence; connections and transactions never escape repository calls."""
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -12,6 +13,10 @@ from typing import TypeVar
 
 from app.collectors.base import CANONICAL_URL_VERSION, canonicalize_url
 from app.models import (
+    FeedbackRuleOut,
+    FeedbackScope,
+    FeedbackSentiment,
+    FeedbackTargetType,
     ItemCreate,
     ItemOut,
     ItemSortBy,
@@ -21,7 +26,9 @@ from app.models import (
     ScoreMode,
     SourceOut,
     SourceType,
+    TopicOut,
 )
+from app.services.ranking import evaluate_item_ranking
 
 T = TypeVar("T")
 ITEM_FROM = " FROM items i JOIN sources s ON s.id = i.source_id"
@@ -65,6 +72,14 @@ def _utc(value: str | None = None) -> str:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+class DuplicateTopicError(ValueError):
+    pass
+
+
+class DuplicateFeedbackRuleError(ValueError):
+    pass
 
 
 class DuplicateMuteRuleError(ValueError):
@@ -232,6 +247,31 @@ class RadarRepository:
             connection.execute("""CREATE TABLE IF NOT EXISTS mute_rules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL,
                 normalized_keyword TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS topics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+                question TEXT NOT NULL DEFAULT '', keywords_json TEXT NOT NULL DEFAULT '[]',
+                exclude_keywords_json TEXT NOT NULL DEFAULT '[]',
+                preferred_source_ids_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS feedback_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL CHECK(scope IN ('global','topic','source')),
+                scope_id INTEGER, target_type TEXT NOT NULL
+                    CHECK(target_type IN ('tag','keyword','source')),
+                target_value TEXT NOT NULL, normalized_value TEXT NOT NULL,
+                sentiment TEXT NOT NULL CHECK(sentiment IN ('boost','demote')),
+                reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+                CHECK((scope='global' AND scope_id IS NULL) OR
+                      (scope IN ('topic','source') AND scope_id > 0)))""")
+            connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_unique
+                ON feedback_rules(scope, COALESCE(scope_id, 0), target_type, normalized_value)""")
+            # A polymorphic scope cannot use a single SQLite foreign key.
+            for scope, table in (("topic", "topics"), ("source", "sources")):
+                connection.execute(f"""CREATE TRIGGER IF NOT EXISTS feedback_{scope}_delete
+                    AFTER DELETE ON {table} BEGIN
+                    DELETE FROM feedback_rules WHERE scope='{scope}' AND scope_id=old.id;
+                    END""")
             needs_backfill = needs_backfill or not connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='items_fts'"
             ).fetchone() or not connection.execute(
@@ -294,6 +334,178 @@ class RadarRepository:
                 + " ORDER BY id"
             ).fetchall()
             return [self._source(row) for row in rows]
+
+    @staticmethod
+    def _topic(row) -> TopicOut:
+        data = dict(row)
+        for field in ("keywords", "exclude_keywords", "preferred_source_ids"):
+            data[field] = json.loads(data.pop(field + "_json"))
+        return TopicOut(**data)
+
+    def list_topics(self) -> list[TopicOut]:
+        with closing(self._connect()) as connection:
+            return [self._topic(row) for row in connection.execute(
+                "SELECT * FROM topics ORDER BY id DESC"
+            )]
+
+    def get_topic(self, topic_id: int) -> TopicOut | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT * FROM topics WHERE id=?", (topic_id,)).fetchone()
+            return self._topic(row) if row else None
+
+    @staticmethod
+    def _topic_fields(fields):
+        result = {}
+        for key, value in fields.items():
+            if key in {"keywords", "exclude_keywords"}:
+                unique = {}
+                for word in value:
+                    word = word.strip()
+                    if not 1 <= len(word) <= 60:
+                        raise ValueError("关键词长度须为 1~60 字符")
+                    unique.setdefault(word.casefold(), word)
+                value = list(unique.values())
+            elif key == "preferred_source_ids":
+                if any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in value):
+                    raise ValueError("信息源 ID 必须为正整数")
+                value = list(dict.fromkeys(value))
+            elif key in {"name", "question"}:
+                value = value.strip()
+                if key == "name" and not 1 <= len(value) <= 60:
+                    raise ValueError("专题名称长度须为 1~60 字符")
+                if key == "question" and len(value) > 400:
+                    raise ValueError("研究问题最多 400 字符")
+            result[key] = value
+        return result
+
+    def create_topic(self, name: str, question: str = "", keywords: list[str] | None = None,
+                     exclude_keywords: list[str] | None = None,
+                     preferred_source_ids: list[int] | None = None,
+                     enabled: bool = True) -> TopicOut:
+        fields = self._topic_fields({
+            "name": name, "question": question, "keywords": keywords or [],
+            "exclude_keywords": exclude_keywords or [],
+            "preferred_source_ids": preferred_source_ids or [], "enabled": enabled,
+        })
+
+        def create(connection):
+            now = _utc()
+            columns, values = [], []
+            for key, value in fields.items():
+                columns.append(key + "_json" if isinstance(value, list) else key)
+                values.append(json.dumps(value, ensure_ascii=False) if isinstance(value, list) else value)
+            try:
+                cursor = connection.execute(
+                    "INSERT INTO topics(" + ",".join(columns) + ",created_at,updated_at) VALUES ("
+                    + ",".join("?" for _ in range(len(values) + 2)) + ")", [*values, now, now],
+                )
+            except sqlite3.IntegrityError as error:
+                raise DuplicateTopicError("该专题名称已存在") from error
+            return self._topic(connection.execute(
+                "SELECT * FROM topics WHERE id=?", (cursor.lastrowid,)
+            ).fetchone())
+        return self._write(create)
+
+    def update_topic(self, topic_id: int, **fields) -> TopicOut | None:
+        allowed = {"name", "question", "keywords", "exclude_keywords", "preferred_source_ids", "enabled"}
+        if fields.keys() - allowed or any(value is None for value in fields.values()):
+            raise ValueError("无效专题字段")
+        fields = self._topic_fields(fields)
+
+        def update(connection):
+            row = connection.execute("SELECT * FROM topics WHERE id=?", (topic_id,)).fetchone()
+            if row is None:
+                return None
+            current = self._topic(row)
+            changes = {}
+            for key, value in fields.items():
+                if value != getattr(current, key):
+                    column = key + "_json" if isinstance(value, list) else key
+                    changes[column] = json.dumps(value, ensure_ascii=False) if isinstance(value, list) else value
+            if changes:
+                changes["updated_at"] = _utc()
+                try:
+                    connection.execute("UPDATE topics SET version=version+1, " +
+                                       ",".join(f"{key}=?" for key in changes) + " WHERE id=?",
+                                       [*changes.values(), topic_id])
+                except sqlite3.IntegrityError as error:
+                    raise DuplicateTopicError("该专题名称已存在") from error
+            return self._topic(connection.execute(
+                "SELECT * FROM topics WHERE id=?", (topic_id,)
+            ).fetchone())
+        return self._write(update)
+
+    def delete_topic(self, topic_id: int) -> bool:
+        return self._write(lambda connection: connection.execute(
+            "DELETE FROM topics WHERE id=?", (topic_id,)
+        ).rowcount > 0)
+
+    def get_topic_profile_fingerprint(self) -> str:
+        profile = [(t.id, t.version, t.keywords, t.exclude_keywords, t.preferred_source_ids)
+                   for t in self.list_topics() if t.enabled]
+        if not profile:
+            return ""
+        return hashlib.sha256(json.dumps(profile, ensure_ascii=False,
+                                          separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def list_feedback_rules(self, scope: FeedbackScope | None = None,
+                            scope_id: int | None = None) -> list[FeedbackRuleOut]:
+        clauses, values = [], []
+        for key, value in (("scope", scope), ("scope_id", scope_id)):
+            if value is not None:
+                clauses.append(f"{key}=?")
+                values.append(value)
+        with closing(self._connect()) as connection:
+            return [FeedbackRuleOut(**dict(row)) for row in connection.execute(
+                "SELECT * FROM feedback_rules" + (" WHERE " + " AND ".join(clauses) if clauses else "")
+                + " ORDER BY id DESC", values,
+            )]
+
+    def create_feedback_rule(self, *, scope: FeedbackScope, target_type: FeedbackTargetType,
+                             target_value: str, sentiment: FeedbackSentiment,
+                             scope_id: int | None = None, reason: str = "") -> FeedbackRuleOut:
+        target_value, reason = target_value.strip(), reason.strip()
+        if (scope not in {"global", "topic", "source"}
+                or target_type not in {"tag", "keyword", "source"}
+                or sentiment not in {"boost", "demote"}
+                or not 1 <= len(target_value) <= 60 or len(reason) > 120):
+            raise ValueError("无效反馈规则")
+        if (scope == "global" and scope_id is not None) or (
+            scope != "global" and (scope_id is None or isinstance(scope_id, bool) or scope_id <= 0)
+        ):
+            raise ValueError("反馈作用域与 ID 不匹配")
+        if target_type == "source":
+            if not re.fullmatch(r"[0-9]+", target_value) or int(target_value) <= 0:
+                raise ValueError("目标信息源 ID 必须为正整数")
+            target_value = str(int(target_value))
+
+        def create(connection):
+            references = []
+            if scope != "global":
+                references.append(("topics" if scope == "topic" else "sources", scope_id))
+            if target_type == "source":
+                references.append(("sources", int(target_value)))
+            for table, identity in references:
+                if not connection.execute(f"SELECT 1 FROM {table} WHERE id=?", (identity,)).fetchone():
+                    raise LookupError("引用的专题或信息源不存在")
+            try:
+                cursor = connection.execute(
+                    "INSERT INTO feedback_rules(scope,scope_id,target_type,target_value,"
+                    "normalized_value,sentiment,reason,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (scope, scope_id, target_type, target_value, target_value.casefold(),
+                     sentiment, reason, _utc()),
+                )
+            except sqlite3.IntegrityError as error:
+                raise DuplicateFeedbackRuleError("该作用域下的反馈目标已存在，请先撤销原规则") from error
+            return FeedbackRuleOut(**dict(connection.execute(
+                "SELECT * FROM feedback_rules WHERE id=?", (cursor.lastrowid,)
+            ).fetchone()))
+        return self._write(create)
+
+    def delete_feedback_rule(self, rule_id: int) -> bool:
+        return self._write(lambda connection: connection.execute(
+            "DELETE FROM feedback_rules WHERE id=?", (rule_id,)
+        ).rowcount > 0)
 
     def search_context_items(
         self, *, question: str = "", category: str | None = None,
@@ -538,6 +750,7 @@ class RadarRepository:
         self,
         *,
         source_id: int | None = None,
+        topic_id: int | None = None,
         category: str | None = None,
         score_order: bool = False,
         sort_by: ItemSortBy = "relevance",
@@ -602,8 +815,34 @@ class RadarRepository:
                                       "OR i.raw_content LIKE ? ESCAPE '\\' "
                                       "OR i.full_content LIKE ? ESCAPE '\\')")
                     params.extend([self._like(q.strip())] * 5)
-            return self._item_page(connection, conditions, params, order, fold,
-                                   include_content, limit, offset)
+            topic = None
+            if topic_id is not None:
+                row = connection.execute("SELECT * FROM topics WHERE id=?", (topic_id,)).fetchone()
+                if row is None:
+                    raise LookupError("专题不存在")
+                topic = self._topic(row)
+            rules = [FeedbackRuleOut(**dict(row)) for row in connection.execute(
+                "SELECT * FROM feedback_rules WHERE scope='global' OR scope='source' "
+                "OR (scope='topic' AND scope_id=?) ORDER BY id DESC", (topic_id,)
+            )]
+            if topic is None and not rules:
+                return self._item_page(connection, conditions, params, order, fold,
+                                       include_content, limit, offset)
+            candidates, _ = self._item_page(connection, conditions, params, order, fold,
+                                            include_content, -1, 0)
+            ranked = []
+            for item in candidates:
+                included, item.effective_score, item.score_reasons = evaluate_item_ranking(
+                    item, topic=topic, feedback_rules=rules,
+                )
+                if included:
+                    ranked.append(item)
+            def ranking_key(item):
+                date = item.published_at or item.fetched_at
+                return ((date, item.effective_score, item.id) if sort_by == "latest" else
+                        (item.effective_score, date, item.id))
+            ranked.sort(key=ranking_key, reverse=True)
+            return ranked[max(0, offset):max(0, offset) + max(0, min(limit, 200))], len(ranked)
 
     def _item_page(self, connection, conditions, params, order, fold, include_content, limit, offset):
         where = " WHERE " + " AND ".join(conditions)
@@ -619,16 +858,20 @@ class RadarRepository:
             total = connection.execute("SELECT COUNT(*)" + ITEM_FROM + where, params).fetchone()[0]
             query = select + where + " ORDER BY " + order
         rows = connection.execute(query + " LIMIT ? OFFSET ?",
-                                  [*params, max(0, min(limit, 200)), max(0, offset)]).fetchall()
+                                  [*params, -1 if limit == -1 else max(0, min(limit, 200)), max(0, offset)]).fetchall()
         items = [self._item(row) for row in rows]
         groups = {item.canonical_url: item for item in items if item.duplicate_count > 1}
         if groups:
-            related = connection.execute(
+            related = []
+            group_urls = list(groups)
+            for start in range(0, len(group_urls), 400):
+                batch = group_urls[start:start + 400]
+                related.extend(connection.execute(
                 "SELECT i.id AS item_id, i.canonical_url, i.source_id, s.name AS source_name, "
                 "s.type AS source_type, s.category AS source_category, i.url, i.published_at, i.fetched_at" +
-                ITEM_FROM + where + " AND i.canonical_url IN (" + ",".join("?" for _ in groups) +
-                ") ORDER BY " + order, [*params, *groups],
-            )
+                ITEM_FROM + where + " AND i.canonical_url IN (" + ",".join("?" for _ in batch) +
+                ") ORDER BY " + order, [*params, *batch],
+                ).fetchall())
             for row in related:
                 representative = groups[row["canonical_url"]]
                 if row["item_id"] != representative.id:

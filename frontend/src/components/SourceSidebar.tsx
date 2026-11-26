@@ -1,9 +1,14 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { Pencil, Plus, Radio, RefreshCw, Trash2 } from 'lucide-react'
-import { api, relativeTime, type DigestToday, type Source } from '../api/client'
+import { api, relativeTime, type DigestToday, type Source, type Topic } from '../api/client'
 import { VIEWS, type View, SourceTypeIcon } from './shared'
 
 type Props = {
+  onSourceDeleted: (id: number) => void
+  topics: Topic[]; topicId: number | undefined
+  onTopicSelect: (id: number | undefined) => void
+  onTopicEdit: (topic: Topic | null) => void
+  onTopicDelete: (topic: Topic) => void
   onEdit: (source: Source) => void
   onImportExport: () => void
   setToast: (message: string) => void
@@ -24,6 +29,8 @@ type Props = {
 }
 
 export default function SourceSidebar({
+  onSourceDeleted,
+  topics, topicId, onTopicSelect, onTopicEdit, onTopicDelete,
   sources,
   digest,
   category,
@@ -92,6 +99,12 @@ export default function SourceSidebar({
         })}
       </nav>
 
+      <div className="mt-6 flex items-center justify-between px-4 pb-2"><span className="text-xs font-semibold text-[#5f6368]">研究专题</span><button aria-label="新建研究专题" onClick={() => onTopicEdit(null)}><Plus size={16} /></button></div>
+      <button className={`rounded-full px-4 py-2 text-left text-sm ${topicId === undefined ? 'bg-[#e8f0fe] text-[#1967d2]' : ''}`} onClick={() => onTopicSelect(undefined)}>全部专题</button>
+      {topics.map(topic => <div key={topic.id} className={`group flex items-center gap-1 rounded-2xl px-4 py-2 ${topicId === topic.id ? 'bg-[#d3e3fd]' : 'hover:bg-[#e9eef6]'}`}>
+        <button title={topic.question} onClick={() => onTopicSelect(topic.id)} className="min-w-0 flex-1 truncate text-left text-sm">{topic.name}{!topic.enabled && '（已停用）'}</button>
+        <div className="flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100"><button disabled={pending.has(`topic-${topic.id}`)} aria-label={`编辑专题 ${topic.name}`} onClick={() => onTopicEdit(topic)}><Pencil size={13} /></button><button disabled={pending.has(`topic-${topic.id}`)} aria-label={`删除专题 ${topic.name}`} onClick={() => { if (window.confirm(`删除专题「${topic.name}」及其反馈规则？`)) onTopicDelete(topic) }}><Trash2 size={13} /></button></div>
+      </div>)}
       {/* Sources Section */}
       <div className="mt-6 flex items-center justify-between px-4 pb-2">
         <span className="text-[11px] font-semibold tracking-wider text-[#5f6368] uppercase">
@@ -241,7 +254,7 @@ export default function SourceSidebar({
                       void runAction(`source-${source.id}`, async () => {
                         await api.deleteSource(source.id)
                         if (sourceId === source.id) setSourceId(undefined)
-                        refresh()
+                        onSourceDeleted(source.id)
                       })
                     }
                   }}

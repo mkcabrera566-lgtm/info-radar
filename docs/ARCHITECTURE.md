@@ -66,6 +66,35 @@
 | `normalized_keyword` | TEXT | NOT NULL UNIQUE，小写归一化词（防大小写重复） |
 | `created_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
 
+### 表 4：`topics`（个人研究专题）
+| 字段 | 类型 | 约束 / 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
+| `name` | TEXT | NOT NULL UNIQUE，专题名称（trim 后 1~60 字符） |
+| `question` | TEXT | NOT NULL DEFAULT `''`，长期研究问题（0~400 字符） |
+| `keywords_json` | TEXT | NOT NULL DEFAULT `'[]'`，正向关注关键词数组 |
+| `exclude_keywords_json` | TEXT | NOT NULL DEFAULT `'[]'`，专题排除词数组 |
+| `preferred_source_ids_json` | TEXT | NOT NULL DEFAULT `'[]'`，偏好信息源 ID 数组 |
+| `enabled` | INTEGER | NOT NULL DEFAULT 1 |
+| `version` | INTEGER | NOT NULL DEFAULT 1（每次配置更新自增） |
+| `created_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
+| `updated_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
+
+### 表 5：`feedback_rules`（显式偏好反馈规则）
+| 字段 | 类型 | 约束 / 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
+| `scope` | TEXT | NOT NULL，枚举：`global` \| `topic` \| `source` |
+| `scope_id` | INTEGER | 可为 NULL（`global` 为 NULL；`topic` 关联 `topics(id)`；`source` 关联 `sources(id)`，均 `ON DELETE CASCADE`） |
+| `target_type` | TEXT | NOT NULL，枚举：`tag` \| `keyword` \| `source` |
+| `target_value` | TEXT | NOT NULL，展示值（标签名/关键词/源 ID 字符串） |
+| `normalized_value` | TEXT | NOT NULL，小写归一化值 |
+| `sentiment` | TEXT | NOT NULL，枚举：`boost`（+2 提权）\| `demote`（-2 降权） |
+| `reason` | TEXT | NOT NULL DEFAULT `''`，可选反馈原因（0~120 字符） |
+| `created_at` | TEXT | NOT NULL，ISO-8601 UTC 字符串 |
+
+唯一约束：`UNIQUE(scope, COALESCE(scope_id, 0), target_type, normalized_value)`（通过唯一表达式索引保证同作用域同目标不重复）。
+
 ---
 
 ## 2. REST API 契约（Base URL: `http://localhost:8000/api`）
@@ -117,6 +146,7 @@ interface ImportSourcesResult {
 - `GET /api/items`
   - Query 参数：
     - `source_id?: number`
+    - `topic_id?: number`（可选，按指定研究专题过滤并叠加专题关键词/偏好源/反馈规则的可解释排序；专题不存在返回 `404`）
     - `category?: string`（按信息源所属领域精确过滤）
     - `min_score?: number`（默认 0）
     - `is_read?: boolean`
@@ -165,7 +195,9 @@ interface Item {
   url: string;
   canonical_url: string;       // 归一化链接，未归一化时为 ""
   summary: string;             // 非空字符串，无摘要时为 ""
-  score: number;               // 1~10
+  score: number;               // 1~10 基础评分
+  effective_score: number;     // 1~10 叠加专题与显式反馈后的有效评分（无调整时等于 score）
+  score_reasons: string[];     // 可解释排序依据列表，默认 []
   tags: string[];              // 非空数组，默认 []
   published_at: string | null; // 可为 null，前端回退展示 fetched_at
   fetched_at: string;          // 非空 ISO-8601 UTC
@@ -266,6 +298,47 @@ interface MuteRule {
 }
 ```
 
+### 2.7 研究专题与显式偏好反馈（T014）
+- **专题管理**：
+  - `GET /api/topics` → `Topic[]`（按 `id DESC` 排序）
+  - `POST /api/topics` → 请求体 `{"name": string, "question"?: string, "keywords"?: string[], "exclude_keywords"?: string[], "preferred_source_ids"?: number[], "enabled"?: boolean}`，返回 `201 Created` 与 `Topic`（重名返回 `409 Conflict`）
+  - `PATCH /api/topics/{id}` → 请求体同上（全可选），有效更新时 `version` 自增，返回 `Topic`（不存在 `404`，重名 `409`）
+  - `DELETE /api/topics/{id}` → 返回 `{"deleted": true}`（不存在 `404`）
+- **显式反馈规则管理**：
+  - `GET /api/feedback-rules`（可选 Query：`scope?: "global" | "topic" | "source"`, `scope_id?: number`）→ `FeedbackRule[]`（按 `id DESC` 排序）
+  - `POST /api/feedback-rules` → 请求体 `{"scope": "global" | "topic" | "source", "scope_id"?: number | null, "target_type": "tag" | "keyword" | "source", "target_value": string, "sentiment": "boost" | "demote", "reason"?: string}`，返回 `201 Created` 与 `FeedbackRule`（同作用域同目标重复返回 `409 Conflict`；引用的专题/信息源不存在返回 `404`）
+  - `DELETE /api/feedback-rules/{id}` → 撤销反馈规则，返回 `{"deleted": true}`（不存在 `404`）
+
+```ts
+type FeedbackScope = "global" | "topic" | "source";
+type FeedbackTargetType = "tag" | "keyword" | "source";
+type FeedbackSentiment = "boost" | "demote";
+
+interface Topic {
+  id: number;
+  name: string;
+  question: string;
+  keywords: string[];
+  exclude_keywords: string[];
+  preferred_source_ids: number[];
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface FeedbackRule {
+  id: number;
+  scope: FeedbackScope;
+  scope_id: number | null;
+  target_type: FeedbackTargetType;
+  target_value: string;
+  sentiment: FeedbackSentiment;
+  reason: string;
+  created_at: string;
+}
+```
+
 ---
 
 ## 3. 后端内部契约（T001 → T009）
@@ -283,6 +356,7 @@ interface MuteRule {
 - `ItemOut(BaseModel)`（字段同第 2.3 节 `Item`）
 - `CopilotMessage(BaseModel)`、`CopilotChatRequest(BaseModel)`、`CopilotReference(BaseModel)`、`CopilotChatResponse(BaseModel)`（字段同第 2.5 节）
 - `MuteRuleOut(BaseModel)`（字段同第 2.6 节 `MuteRule`）、`NoiseMode = Literal["active", "dismissed", "muted"]`、`ItemSortBy = Literal["relevance", "latest"]`、`ScoreMode = Literal["llm", "rule"]`
+- `FeedbackScope = Literal["global", "topic", "source"]`、`FeedbackTargetType = Literal["tag", "keyword", "source"]`、`FeedbackSentiment = Literal["boost", "demote"]`、`TopicOut(BaseModel)`、`FeedbackRuleOut(BaseModel)`（字段同第 2.7 节）
 
 ### 3.2 `backend/app/db.py` 必须导出 `RadarRepository` 类
 - `__init__(self, db_path: str | Path)`

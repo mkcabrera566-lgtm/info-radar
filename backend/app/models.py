@@ -3,6 +3,35 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SourceType = Literal["rss", "github_releases", "hackernews", "github_trending"]
+FeedbackScope = Literal["global", "topic", "source"]
+FeedbackTargetType = Literal["tag", "keyword", "source"]
+FeedbackSentiment = Literal["boost", "demote"]
+
+
+class TopicOut(BaseModel):
+    id: int
+    name: str
+    question: str
+    keywords: list[str]
+    exclude_keywords: list[str]
+    preferred_source_ids: list[int]
+    enabled: bool
+    version: int
+    created_at: str
+    updated_at: str
+
+
+class FeedbackRuleOut(BaseModel):
+    id: int
+    scope: FeedbackScope
+    scope_id: int | None
+    target_type: FeedbackTargetType
+    target_value: str
+    sentiment: FeedbackSentiment
+    reason: str
+    created_at: str
+
+
 SourceHealthStatus = Literal["healthy", "error", "stale", "disabled", "never_fetched"]
 
 
@@ -115,6 +144,16 @@ class RelatedSource(BaseModel):
 
 
 class ItemOut(BaseModel):
+    effective_score: int = Field(default=1, ge=1, le=10)
+    score_reasons: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_effective_score(cls, data):
+        if isinstance(data, dict) and data.get("effective_score") is None:
+            data = {**data, "effective_score": data.get("score", 1)}
+        return data
+
     has_full_content: bool = False
     has_deep_analysis: bool = False
     canonical_url: str = ""

@@ -40,6 +40,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
         return FetchRunResult(status="already_running")
     async with _fetch_lock:
         result = FetchRunResult()
+        topic_profile_hash = await asyncio.to_thread(repo.get_topic_profile_fingerprint)
         sources = await asyncio.to_thread(repo.list_sources, enabled_only=True)
         if source_id is not None:
             sources = [source for source in sources if source.id == source_id]
@@ -66,6 +67,7 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
             cache_key = build_score_cache_key(
                 canonical_url, item.title, item.raw_content, keywords,
                 model=settings.llm_model, expected_mode=expected_mode,
+                topic_profile_hash=topic_profile_hash,
             )
             if cache_key not in inflight_scores:
                 inflight_scores[cache_key] = asyncio.create_task(resolve_score(cache_key, item))
@@ -119,13 +121,15 @@ async def run_fetch(repo: RadarRepository, source_id: int | None = None) -> Fetc
                         source.id, fetched_at, new_items_count=source_new_items,
                     )
             except TimeoutError:
-                await record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
-            except Exception as error:
-                logger.exception("Fetch failed for source %s", source.id)
-                await record_error(source, str(error) or type(error).__name__)
-            else:
                 pending.pop(source.id, None)
                 result.sources_processed += 1
+                await record_error(source, f"Source fetch timeout ({SOURCE_TIMEOUT:g}s)")
+                return
+            except Exception as error:
+                pending.pop(source.id, None)
+                result.sources_processed += 1
+                logger.exception("Fetch failed for source %s", source.id)
+                await record_error(source, str(error) or type(error).__name__)
                 return
             pending.pop(source.id, None)
             result.sources_processed += 1

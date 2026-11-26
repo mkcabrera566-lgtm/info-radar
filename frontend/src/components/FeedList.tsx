@@ -1,9 +1,10 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import { EyeOff, Check, ChevronLeft, ChevronRight, Inbox, LoaderCircle, Radio, RefreshCw, Sparkles, Star, X } from 'lucide-react'
-import { api, relativeTime, type DigestToday, type Item, type ItemSortBy, type Source } from '../api/client'
+import { api, relativeTime, type DigestToday, type Item, type ItemSortBy, type Source, type Topic } from '../api/client'
 import { PAGE_SIZE, scoreBadgeStyle } from './shared'
 
 type Props = {
+  topic: Topic | undefined; onClearTopic: () => void
   dedup: boolean; onDedupChange: () => void; dedupDisabled: boolean
   sortBy: ItemSortBy; onSortChange: (value: ItemSortBy) => void
   minScore: number; onScoreChange: (value: number) => void
@@ -37,6 +38,7 @@ type Props = {
 }
 
 export default function FeedList({
+  topic, onClearTopic,
   dedup, onDedupChange, dedupDisabled,
   sortBy, onSortChange, minScore, onScoreChange, timeRange, onTimeChange, todayView, tag: activeTag, onTagClick, onResetFilters,
   sources,
@@ -68,6 +70,7 @@ export default function FeedList({
   const [expandedSources, setExpandedSources] = useState<Set<number>>(new Set())
   return (
     <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[22px] bg-white ring-1 ring-[#e3e7ed]/80">
+      {topic && <div className="border-b border-[#edf1f7] px-5 py-3"><span className="inline-flex items-center gap-2 rounded-full bg-[#d3e3fd] px-3 py-1 text-sm">{topic.name}<button aria-label="清除专题筛选" onClick={onClearTopic}><X size={12} /></button></span>{topic.question && <p title={topic.question} className="mt-2 line-clamp-2 text-xs text-[#5f6368]">{topic.question}</p>}</div>}
       {/* Feed Sticky Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-[#edf1f7] px-5 py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -291,10 +294,10 @@ export default function FeedList({
                   {/* Score Badge */}
                   <div
                     className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[14px] font-semibold tabular-nums ${scoreBadgeStyle(
-                      item.score,
+                      item.effective_score,
                     )}`}
                   >
-                    {item.score}
+                    <span title={item.score_reasons.join('\n') || `基础分 ${item.score}`}>{item.effective_score}{item.effective_score !== item.score && <small className="ml-0.5 text-[9px]">{item.effective_score > item.score ? '+' : ''}{item.effective_score - item.score}</small>}</span>
                   </div>
 
                   {/* Main Info */}

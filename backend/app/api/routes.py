@@ -9,11 +9,20 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from app.collectors.base import canonicalize_url
 from app.config import settings
-from app.db import DuplicateMuteRuleError, RadarRepository
+from app.db import (
+    DuplicateFeedbackRuleError,
+    DuplicateMuteRuleError,
+    DuplicateTopicError,
+    RadarRepository,
+)
 from app.models import (
     CopilotChatRequest,
     CopilotChatResponse,
     CopilotReference,
+    FeedbackRuleOut,
+    FeedbackScope,
+    FeedbackSentiment,
+    FeedbackTargetType,
     ImportSourcesResult,
     ItemOut,
     ItemSortBy,
@@ -21,10 +30,12 @@ from app.models import (
     NoiseMode,
     SourceOut,
     SourceType,
+    TopicOut,
 )
 from app.services.copilot import chat_with_copilot
 from app.services.extractor import ExtractionError, InvalidUrlError, extract_article_content
 from app.services.pipeline import FetchRunResult, run_fetch
+from app.services.ranking import evaluate_item_ranking
 from app.services.scorer import (
     AnalysisError,
     analyze_item,
@@ -78,6 +89,101 @@ class ItemPatch(PatchModel):
     is_dismissed: bool | None = None
     is_read: bool | None = None
     is_starred: bool | None = None
+
+
+class TopicCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=60)
+    question: str = Field(default="", max_length=400)
+    keywords: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list)
+    exclude_keywords: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list)
+    preferred_source_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class TopicPatch(PatchModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    question: str | None = Field(default=None, max_length=400)
+    keywords: list[Annotated[str, Field(min_length=1, max_length=60)]] | None = None
+    exclude_keywords: list[Annotated[str, Field(min_length=1, max_length=60)]] | None = None
+    preferred_source_ids: list[Annotated[int, Field(gt=0, strict=True)]] | None = None
+    enabled: bool | None = None
+
+
+class FeedbackCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    scope: FeedbackScope
+    scope_id: int | None = Field(default=None, gt=0, le=2**63 - 1, strict=True)
+    target_type: FeedbackTargetType
+    target_value: str = Field(min_length=1, max_length=60)
+    sentiment: FeedbackSentiment
+    reason: str = Field(default="", max_length=120)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if (self.scope == "global") != (self.scope_id is None):
+            raise ValueError("全局反馈不需要 ID，专题或信息源反馈必须指定 ID")
+        if self.target_type == "source" and (
+            not re.fullmatch(r"[0-9]+", self.target_value)
+            or not 0 < int(self.target_value) <= 2**63 - 1
+        ):
+            raise ValueError("目标信息源 ID 必须为正整数")
+        return self
+
+
+@router.get("/topics", response_model=list[TopicOut])
+def list_topics(repo: Repository):
+    return repo.list_topics()
+
+
+@router.post("/topics", response_model=TopicOut, status_code=201)
+def create_topic(body: TopicCreate, repo: Repository):
+    try:
+        return repo.create_topic(**body.model_dump())
+    except DuplicateTopicError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.patch("/topics/{topic_id}", response_model=TopicOut)
+def update_topic(topic_id: int, body: TopicPatch, repo: Repository):
+    try:
+        topic = repo.update_topic(topic_id, **body.model_dump(exclude_unset=True))
+    except DuplicateTopicError as error:
+        raise HTTPException(409, str(error)) from error
+    if topic is None:
+        raise HTTPException(404, "专题不存在")
+    return topic
+
+
+@router.delete("/topics/{topic_id}")
+def delete_topic(topic_id: int, repo: Repository):
+    if not repo.delete_topic(topic_id):
+        raise HTTPException(404, "专题不存在")
+    return {"deleted": True}
+
+
+@router.get("/feedback-rules", response_model=list[FeedbackRuleOut])
+def list_feedback_rules(repo: Repository, scope: FeedbackScope | None = None,
+                        scope_id: int | None = Query(default=None, gt=0)):
+    return repo.list_feedback_rules(scope, scope_id)
+
+
+@router.post("/feedback-rules", response_model=FeedbackRuleOut, status_code=201)
+def create_feedback_rule(body: FeedbackCreate, repo: Repository):
+    try:
+        return repo.create_feedback_rule(**body.model_dump())
+    except DuplicateFeedbackRuleError as error:
+        raise HTTPException(409, str(error)) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.delete("/feedback-rules/{rule_id}")
+def delete_feedback_rule(rule_id: int, repo: Repository):
+    if not repo.delete_feedback_rule(rule_id):
+        raise HTTPException(404, "反馈规则不存在")
+    return {"deleted": True}
 
 
 class FetchRequest(BaseModel):
@@ -239,6 +345,7 @@ def delete_source(source_id: int, repo: Repository) -> dict:
 @router.get("/items", response_model=ItemPage)
 def list_items(
     repo: Repository,
+    topic_id: int | None = Query(default=None, gt=0),
     source_id: int | None = None,
     category: str | None = None,
     min_score: Annotated[int, Query(ge=0, le=10)] = 0,
@@ -254,7 +361,18 @@ def list_items(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
+    try:
+        return _list_item_page(repo, topic_id, source_id, category, min_score, is_read,
+                               is_starred, noise_mode, sort_by, tag, dedup, include_content,
+                               since, q, limit, offset)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+def _list_item_page(repo, topic_id, source_id, category, min_score, is_read, is_starred,
+                    noise_mode, sort_by, tag, dedup, include_content, since, q, limit, offset):
     items, total = repo.list_items(
+        topic_id=topic_id,
         source_id=source_id,
         category=category,
         noise_mode=noise_mode,
@@ -372,10 +490,19 @@ async def analyze(item_id: int, repo: Repository, body: AnalyzeRequest | None = 
 
 
 @router.get("/items/{item_id}", response_model=ItemOut)
-def get_item(item_id: int, repo: Repository):
+def get_item(item_id: int, repo: Repository,
+             topic_id: int | None = Query(default=None, gt=0, le=2**63 - 1)):
     item = repo.get_item(item_id)
     if item is None:
         raise HTTPException(404, "Item not found")
+    topic = repo.get_topic(topic_id) if topic_id is not None else None
+    if topic_id is not None and topic is None:
+        raise HTTPException(404, "专题不存在")
+    # A pinned reader remains available after marking read or changing exclusions.
+    # Its rank still follows the current context, independent of feed membership.
+    _, item.effective_score, item.score_reasons = evaluate_item_ranking(
+        item, topic=topic, feedback_rules=repo.list_feedback_rules(),
+    )
     return item
 
 
