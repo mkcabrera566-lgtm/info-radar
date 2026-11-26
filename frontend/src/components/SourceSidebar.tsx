@@ -1,5 +1,5 @@
-import type { Dispatch, SetStateAction } from 'react'
-import { Pencil, Plus, Radio, RefreshCw, Trash2 } from 'lucide-react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
+import { ChevronDown, ChevronRight, FolderDown, Pencil, Plus, Radio, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { api, relativeTime, type DigestToday, type Source, type Topic } from '../api/client'
 import { VIEWS, type View, SourceTypeIcon } from './shared'
 
@@ -30,7 +30,11 @@ type Props = {
 
 export default function SourceSidebar({
   onSourceDeleted,
-  topics, topicId, onTopicSelect, onTopicEdit, onTopicDelete,
+  topics,
+  topicId,
+  onTopicSelect,
+  onTopicEdit,
+  onTopicDelete,
   sources,
   digest,
   category,
@@ -45,50 +49,43 @@ export default function SourceSidebar({
   view,
   setView,
   setModalOpen,
-  onEdit, onImportExport, setToast,
+  onEdit,
+  onImportExport,
+  setToast,
 }: Props) {
-  return (
-    <aside className="pane-scroll flex w-[240px] shrink-0 flex-col overflow-y-auto pr-1">
-      {/* Gmail-inspired Compose / Add Source FAB */}
-      <button
-        type="button"
-        onClick={() => setModalOpen(true)}
-        className="mb-4 inline-flex h-12 w-fit items-center gap-3 rounded-2xl bg-[#c2e7ff] px-5 text-[14px] font-medium text-[#001d35] shadow-xs transition-all hover:bg-[#b0dfff] hover:shadow-md"
-      >
-        <Plus size={19} />
-        <span>添加信息源</span>
-      </button>
+  const [topicsExpanded, setTopicsExpanded] = useState(true)
+  const [sourcesExpanded, setSourcesExpanded] = useState(true)
 
+  return (
+    <aside className="pane-scroll flex w-[232px] shrink-0 flex-col overflow-y-auto pr-1">
       {/* Primary Views */}
       <nav className="flex flex-col gap-0.5" aria-label="视图切换">
         {VIEWS.map((v) => {
           const Icon = v.icon
-          const isActive = view === v.id
+          const isActive = view === v.id && topicId === undefined && sourceId === undefined && !category
           return (
             <button
               key={v.id}
               type="button"
               onClick={() => {
                 setView(v.id)
+                onTopicSelect(undefined)
+                setSourceId(undefined)
+                setCategory(undefined)
                 setPage(0)
               }}
-              className={`flex h-9 w-full items-center gap-3 rounded-full px-4 text-[13.5px] transition-colors ${
+              className={`flex h-9 w-full items-center gap-2.5 rounded-xl px-3 text-[13.5px] transition-colors ${
                 isActive
-                  ? 'bg-[#d3e3fd] font-semibold text-[#041e49]'
-                  : 'text-[#444746] hover:bg-[#e9eef6]'
+                  ? 'bg-[#e8f0fe] font-semibold text-[#0b57d0]'
+                  : 'text-[#4a4f59] hover:bg-[#e9edf3]'
               }`}
             >
-              <Icon
-                size={17}
-                className={isActive ? 'text-[#0b57d0]' : 'text-[#5f6368]'}
-              />
+              <Icon size={16} className={isActive ? 'text-[#0b57d0]' : 'text-[#6c737f]'} />
               <span>{v.name}</span>
               {v.id === 'today' && digest && (
                 <span
-                  className={`ml-auto rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                    isActive
-                      ? 'bg-[#0b57d0] text-white'
-                      : 'bg-[#e3e7ed] text-[#444746]'
+                  className={`ml-auto rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                    isActive ? 'bg-[#0b57d0] text-white' : 'bg-[#e6e9ef] text-[#4a4f59]'
                   }`}
                 >
                   {digest.high_score_count}
@@ -99,176 +96,273 @@ export default function SourceSidebar({
         })}
       </nav>
 
-      <div className="mt-6 flex items-center justify-between px-4 pb-2"><span className="text-xs font-semibold text-[#5f6368]">研究专题</span><button aria-label="新建研究专题" onClick={() => onTopicEdit(null)}><Plus size={16} /></button></div>
-      <button className={`rounded-full px-4 py-2 text-left text-sm ${topicId === undefined ? 'bg-[#e8f0fe] text-[#1967d2]' : ''}`} onClick={() => onTopicSelect(undefined)}>全部专题</button>
-      {topics.map(topic => <div key={topic.id} className={`group flex items-center gap-1 rounded-2xl px-4 py-2 ${topicId === topic.id ? 'bg-[#d3e3fd]' : 'hover:bg-[#e9eef6]'}`}>
-        <button title={topic.question} onClick={() => onTopicSelect(topic.id)} className="min-w-0 flex-1 truncate text-left text-sm">{topic.name}{!topic.enabled && '（已停用）'}</button>
-        <div className="flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100"><button disabled={pending.has(`topic-${topic.id}`)} aria-label={`编辑专题 ${topic.name}`} onClick={() => onTopicEdit(topic)}><Pencil size={13} /></button><button disabled={pending.has(`topic-${topic.id}`)} aria-label={`删除专题 ${topic.name}`} onClick={() => { if (window.confirm(`删除专题「${topic.name}」及其反馈规则？`)) onTopicDelete(topic) }}><Trash2 size={13} /></button></div>
-      </div>)}
-      {/* Sources Section */}
-      <div className="mt-6 flex items-center justify-between px-4 pb-2">
-        <span className="text-[11px] font-semibold tracking-wider text-[#5f6368] uppercase">
-          信息源 ({enabledCount}/{sources.length})
-        </span>
-        <button onClick={onImportExport} className="rounded-full px-1 py-1 text-[11px] text-[#0b57d0] hover:bg-[#e8f0fe]">导入/导出</button>
+      {/* Research Topics Section */}
+      <div className="mt-5 flex items-center justify-between px-2.5 pb-1.5">
+        <button
+          type="button"
+          onClick={() => setTopicsExpanded((open) => !open)}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#6c737f] uppercase hover:text-[#181a1f]"
+        >
+          {topicsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <span>研究专题 ({topics.length})</span>
+        </button>
+        <button
+          type="button"
+          title="新建研究专题"
+          aria-label="新建研究专题"
+          onClick={() => onTopicEdit(null)}
+          className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f]"
+        >
+          <Plus size={14} />
+        </button>
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setSourceId(undefined)
-          setCategory(undefined)
-          setPage(0)
-        }}
-        className={`mb-1 flex h-8 w-full items-center gap-2.5 rounded-full px-4 text-[13px] transition-colors ${
-          sourceId === undefined && !category
-            ? 'bg-[#e8f0fe] font-medium text-[#1967d2]'
-            : 'text-[#444746] hover:bg-[#e9eef6]'
-        }`}
-      >
-        <Radio size={14} />
-        <span>全部信息源</span>
-      </button>
-
-      <div className="flex flex-col gap-0.5">
-        {Array.from(new Set(sources.map((source) => source.category))).map((group) => (
-          <div key={group}>
+      {topicsExpanded && (
+        <div className="flex flex-col gap-0.5">
+          {topics.length === 0 ? (
             <button
               type="button"
-              onClick={() => {
-                setCategory(group)
-                setSourceId(undefined)
-                setPage(0)
-              }}
-              className={`mt-2 mb-0.5 flex w-full items-center justify-between rounded-full px-4 py-1.5 text-left text-[12px] font-semibold transition-colors ${
-                category === group
-                  ? 'bg-[#e8f0fe] text-[#1967d2]'
-                  : 'text-[#5f6368] hover:bg-[#e9eef6]'
-              }`}
+              onClick={() => onTopicEdit(null)}
+              className="mx-1 rounded-xl border border-dashed border-[#d8dde6] px-3 py-2 text-left text-[12px] text-[#6c737f] transition-colors hover:border-[#0b57d0]/40 hover:bg-white hover:text-[#0b57d0]"
             >
-              <span className="truncate">{group}</span>
-              <span className="rounded-full bg-[#f0f4f9] px-1.5 py-0.5 text-[10.5px] font-medium text-[#5f6368]">
-                {sources.filter((source) => source.category === group).length}
-              </span>
+              + 创建首个长期研究专题
             </button>
-            {sources.filter((source) => source.category === group).map((source) => {
-          const isSelected = sourceId === source.id
-          const isBusy = pending.has(`source-${source.id}`)
-          const isFetching = pending.has(`fetch-source-${source.id}`)
-          const status = source.health_status
-          const statusColor = { healthy: 'bg-[#1e8e3e]', error: 'bg-[#c5221f]', stale: 'bg-[#b06000]', never_fetched: 'bg-[#b8c5d6]', disabled: 'bg-[#bdc1c6]' }[status]
-          const statusText = status === 'error' ? `失败 ${source.consecutive_failures} 次`
-            : status === 'stale' ? '长期无更新' : status === 'never_fetched' ? '尚未抓取'
-              : status === 'disabled' ? '已停用' : relativeTime(source.last_success_at ?? source.last_fetched_at)
-          return (
-            <div
-              key={source.id}
-              className={`group flex items-center rounded-2xl px-3 py-2 transition-colors ${
-                isSelected
-                  ? 'bg-[#e8f0fe] text-[#041e49]'
-                  : 'hover:bg-[#e9eef6]/80'
-              }`}
-            >
+          ) : (
+            topics.map((topic) => {
+              const isSelected = topicId === topic.id
+              return (
+                <div
+                  key={topic.id}
+                  className={`group flex items-center gap-1.5 rounded-xl px-3 py-1.5 transition-colors ${
+                    isSelected ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'text-[#4a4f59] hover:bg-[#e9edf3]'
+                  }`}
+                >
+                  <Sparkles size={13} className={isSelected ? 'shrink-0 text-[#0b57d0]' : 'shrink-0 text-[#80868b]'} />
+                  <button
+                    type="button"
+                    title={topic.question || topic.name}
+                    onClick={() => onTopicSelect(isSelected ? undefined : topic.id)}
+                    className={`min-w-0 flex-1 truncate text-left text-[13px] ${
+                      isSelected ? 'font-semibold' : 'font-medium'
+                    } ${!topic.enabled ? 'opacity-50 line-through' : ''}`}
+                  >
+                    {topic.name}
+                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      disabled={pending.has(`topic-${topic.id}`)}
+                      aria-label={`编辑专题 ${topic.name}`}
+                      onClick={() => onTopicEdit(topic)}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#6c737f] hover:bg-white hover:text-[#181a1f]"
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending.has(`topic-${topic.id}`)}
+                      aria-label={`删除专题 ${topic.name}`}
+                      onClick={() => {
+                        if (window.confirm(`删除专题「${topic.name}」及其反馈规则？`)) onTopicDelete(topic)
+                      }}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#6c737f] hover:bg-[#fce8e6] hover:text-[#c5221f]"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
+
+      {/* Sources Section */}
+      <div className="mt-5 flex items-center justify-between px-2.5 pb-1.5">
+        <button
+          type="button"
+          onClick={() => setSourcesExpanded((open) => !open)}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#6c737f] uppercase hover:text-[#181a1f]"
+        >
+          {sourcesExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <span>信息源 ({enabledCount}/{sources.length})</span>
+        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            title="导入 / 导出订阅"
+            aria-label="导入或导出订阅"
+            onClick={onImportExport}
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f]"
+          >
+            <FolderDown size={13} />
+          </button>
+          <button
+            type="button"
+            title="添加信息源"
+            aria-label="添加信息源"
+            onClick={() => setModalOpen(true)}
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f]"
+          >
+            <Plus size={14} />
+          </button>
+        </div>
+      </div>
+
+      {sourcesExpanded && (
+        <div className="flex flex-col gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setSourceId(undefined)
+              setCategory(undefined)
+              setPage(0)
+            }}
+            className={`mb-0.5 flex h-8 w-full items-center gap-2 rounded-xl px-3 text-[12.5px] transition-colors ${
+              sourceId === undefined && !category
+                ? 'bg-[#e8f0fe]/70 font-medium text-[#0b57d0]'
+                : 'text-[#5c6370] hover:bg-[#e9edf3]'
+            }`}
+          >
+            <Radio size={13} />
+            <span>全部信息源</span>
+          </button>
+
+          {Array.from(new Set(sources.map((source) => source.category))).map((group) => (
+            <div key={group} className="mt-1">
               <button
                 type="button"
                 onClick={() => {
-                  setSourceId(source.id)
-                  setCategory(undefined)
+                  setCategory(category === group ? undefined : group)
+                  setSourceId(undefined)
                   setPage(0)
                 }}
-                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-1 text-left text-[11.5px] font-semibold transition-colors ${
+                  category === group ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'text-[#6c737f] hover:bg-[#e9edf3]'
+                }`}
               >
-                <SourceTypeIcon type={source.type} size={15} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`truncate text-[13px] ${
-                        source.enabled
-                          ? 'font-medium text-[#1f1f1f]'
-                          : 'text-[#80868b] line-through'
-                      }`}
-                    >
-                      {source.name}
-                    </span>
-                    {source.last_error && (
-                      <span
-                        title={source.last_error}
-                        aria-label={source.last_error}
-                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#fce8e6] text-[10px] font-bold text-[#c5221f]"
-                      >
-                        !
-                      </span>
-                    )}
-                  </div>
-                  <div title={status === 'error' ? `${source.last_error ?? '抓取失败'}；上次成功：${source.last_success_at ?? '尚无成功记录'}${source.next_retry_at ? `；下次自动重试：${source.next_retry_at}` : ''}` : statusText} className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#5f6368]">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        statusColor
-                      }`}
-                    />
-                    <span className="truncate">
-                      {statusText}
-                    </span>
-                  </div>
-                </div>
+                <span className="truncate">{group}</span>
+                <span className="text-[10.5px] font-normal tabular-nums opacity-75">
+                  {sources.filter((source) => source.category === group).length}
+                </span>
               </button>
 
-              {/* Hover-revealed clean source actions */}
-              <div className={`ml-1 grid shrink-0 grid-cols-2 gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${isFetching ? 'opacity-100' : 'opacity-0'}`}>
-                <button type="button" title="立即抓取/重试" aria-label={`立即抓取/重试 ${source.name}`}
-                  disabled={!source.enabled || isBusy || isFetching}
-                  onClick={() => void runAction(`fetch-source-${source.id}`, async () => {
-                    const result = await api.runFetch(source.id)
-                    if (result.status === 'already_running') setToast('抓取任务正在后台运行，请稍后重试')
-                    else if (result.errors.length) setToast(`「${source.name}」抓取失败：${result.errors.map(e => e.error).join('；')}`)
-                    else setToast(`「${source.name}」抓取完成，新增 ${result.new_items} 条`)
-                    refresh()
-                  })}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-white disabled:opacity-40">
-                  <RefreshCw size={13} className={isFetching ? 'spin' : ''} />
-                </button>
-                <button type="button" title="编辑" aria-label={`编辑 ${source.name}`} disabled={isBusy || isFetching}
-                  onClick={() => onEdit(source)} className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-white"><Pencil size={13} /></button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  aria-label={`${source.enabled ? '停用' : '启用'} ${source.name}`}
-                  onClick={() =>
-                    runAction(`source-${source.id}`, async () => {
-                      await api.updateSource(source.id, {
-                        enabled: !source.enabled,
-                      })
-                      refresh()
-                    })
-                  }
-                  className="rounded-full px-2 py-1 text-[11px] font-medium text-[#444746] hover:bg-white"
-                >
-                  {source.enabled ? '停用' : '启用'}
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  aria-label={`删除 ${source.name}`}
-                  onClick={() => {
-                    if (window.confirm(`删除“${source.name}”及其采集条目？`)) {
-                      void runAction(`source-${source.id}`, async () => {
-                        await api.deleteSource(source.id)
-                        if (sourceId === source.id) setSourceId(undefined)
-                        onSourceDeleted(source.id)
-                      })
-                    }
-                  }}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-[#fce8e6] hover:text-[#c5221f]"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
+              {sources
+                .filter((source) => source.category === group)
+                .map((source) => {
+                  const isSelected = sourceId === source.id
+                  const isBusy = pending.has(`source-${source.id}`)
+                  const isFetching = pending.has(`fetch-source-${source.id}`)
+                  const status = source.health_status
+                  const statusColor = {
+                    healthy: 'bg-[#1e8e3e]',
+                    error: 'bg-[#d93025]',
+                    stale: 'bg-[#d97706]',
+                    never_fetched: 'bg-[#b8c5d6]',
+                    disabled: 'bg-[#cbd5e1]',
+                  }[status]
+                  const statusTooltip =
+                    status === 'error'
+                      ? `失败 ${source.consecutive_failures} 次：${source.last_error ?? '抓取失败'}`
+                      : status === 'stale'
+                        ? '超过 14 天无新内容'
+                        : status === 'disabled'
+                          ? '已停用'
+                          : `最近同步：${relativeTime(source.last_success_at ?? source.last_fetched_at)}`
+
+                  return (
+                    <div
+                      key={source.id}
+                      className={`group flex items-center rounded-xl px-2.5 py-1.5 transition-colors ${
+                        isSelected ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'hover:bg-[#e9edf3]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        title={statusTooltip}
+                        onClick={() => {
+                          setSourceId(source.id)
+                          setCategory(undefined)
+                          setPage(0)
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <SourceTypeIcon type={source.type} size={14} />
+                        <span
+                          className={`min-w-0 flex-1 truncate text-[12.5px] ${
+                            source.enabled
+                              ? isSelected
+                                ? 'font-semibold text-[#0b57d0]'
+                                : 'font-medium text-[#24272c]'
+                              : 'text-[#9aa0a6] line-through'
+                          }`}
+                        >
+                          {source.name}
+                        </span>
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusColor}`} />
+                      </button>
+
+                      {/* Clean 3-Icon Hover Bar */}
+                      <div
+                        className={`ml-1 flex shrink-0 items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${
+                          isFetching ? 'opacity-100' : 'opacity-0'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          title="立即抓取/重试"
+                          aria-label={`立即抓取/重试 ${source.name}`}
+                          disabled={!source.enabled || isBusy || isFetching}
+                          onClick={() =>
+                            void runAction(`fetch-source-${source.id}`, async () => {
+                              const result = await api.runFetch(source.id)
+                              if (result.status === 'already_running') setToast('抓取任务正在后台运行，请稍后重试')
+                              else if (result.errors.length)
+                                setToast(`「${source.name}」抓取失败：${result.errors.map((e) => e.error).join('；')}`)
+                              else setToast(`「${source.name}」抓取完成，新增 ${result.new_items} 条`)
+                              refresh()
+                            })
+                          }
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#6c737f] hover:bg-white hover:text-[#181a1f] disabled:opacity-40"
+                        >
+                          <RefreshCw size={12} className={isFetching ? 'spin' : ''} />
+                        </button>
+                        <button
+                          type="button"
+                          title="编辑信息源"
+                          aria-label={`编辑 ${source.name}`}
+                          disabled={isBusy || isFetching}
+                          onClick={() => onEdit(source)}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#6c737f] hover:bg-white hover:text-[#181a1f]"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          title="删除信息源"
+                          aria-label={`删除 ${source.name}`}
+                          disabled={isBusy}
+                          onClick={() => {
+                            if (window.confirm(`删除“${source.name}”及其采集条目？`)) {
+                              void runAction(`source-${source.id}`, async () => {
+                                await api.deleteSource(source.id)
+                                if (sourceId === source.id) setSourceId(undefined)
+                                onSourceDeleted(source.id)
+                              })
+                            }
+                          }}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#6c737f] hover:bg-[#fce8e6] hover:text-[#c5221f]"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
             </div>
-          )
-            })}
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </aside>
   )
 }

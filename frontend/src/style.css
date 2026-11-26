@@ -1,21 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f8fafd;
+  --bg-canvas: #f5f6f8;
   --bg-surface: #ffffff;
-  --bg-surface-subtle: #f0f4f9;
-  --bg-search: #e9eef6;
-  --bg-pill-active: #d3e3fd;
-  --text-pill-active: #041e49;
-  --bg-fab: #c2e7ff;
-  --text-fab: #001d35;
+  --bg-surface-subtle: #f1f3f6;
+  --bg-search: #eceff4;
+  --bg-pill-active: #dce8fc;
+  --text-pill-active: #0842a0;
+  --bg-fab: #0b57d0;
+  --text-fab: #ffffff;
   --primary: #0b57d0;
   --primary-hover: #0842a0;
-  --text-primary: #1f1f1f;
-  --text-secondary: #444746;
-  --text-muted: #5f6368;
-  --border-subtle: #e3e7ed;
-  font-family: "Google Sans", "Product Sans", "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --text-primary: #181a1f;
+  --text-secondary: #4a4f59;
+  --text-muted: #6c737f;
+  --border-subtle: #e6e8ee;
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text-primary);
   background: var(--bg-canvas);
   font-synthesis: none;
@@ -36,14 +36,13 @@ body,
   color: var(--text-primary);
 }
 
-/* Google-style ultra-clean subtle scrollbars */
 .pane-scroll {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
 
 .pane-scroll:hover {
-  scrollbar-color: #cbd5e1 transparent;
+  scrollbar-color: #d0d5dd transparent;
 }
 
 .pane-scroll::-webkit-scrollbar {
@@ -61,16 +60,23 @@ body,
 }
 
 .pane-scroll:hover::-webkit-scrollbar-thumb {
-  background: #d0d7de;
+  background: #d0d5dd;
 }
 
 .pane-scroll::-webkit-scrollbar-thumb:hover {
-  background: #9aa0a6;
+  background: #98a2b3;
 }
 
-/* Modal backdrop */
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
 dialog.m3-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.36);
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(4px);
 }
 

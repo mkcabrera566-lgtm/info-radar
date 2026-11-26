@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.collectors.base import CANONICAL_URL_VERSION
 from app.config import settings
 from app.models import ScoreMode
+from app.services.extractor import strip_html_text
 from app.services.ranking import keyword_matches_text
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,8 @@ def _rule_score(title: str, raw_content: str, keywords: list[str]) -> ScoreResul
             word.strip() for word in keywords if keyword_matches_text(word, text)
         )
     )
-    summary = " ".join((raw_content or title).split())[:300]
+    clean_raw = strip_html_text(raw_content)
+    summary = (clean_raw or strip_html_text(title) or title)[:280]
     return ScoreResult(score=min(10, 4 + 2 * len(tags)), summary=summary, tags=tags)
 
 

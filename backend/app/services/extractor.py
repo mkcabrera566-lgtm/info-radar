@@ -1,9 +1,10 @@
-"""Bounded webpage extraction without database access."""
+"""Bounded webpage extraction with Markdown structure preservation and HTML stripping."""
 
 import asyncio
 import ipaddress
 import re
 import socket
+from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -30,53 +31,103 @@ VOID = {
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
     "param", "source", "track", "wbr",
 }
+HEADINGS = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### ", "h5": "#### ", "h6": "#### "}
 
 
 def _clean(text: str) -> str:
-    lines = [re.sub(r"[^\S\n]+", " ", line).strip() for line in text.splitlines()]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    result: list[str] = []
+    in_code = False
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            result.append("```")
+            continue
+        if in_code:
+            result.append(raw_line.rstrip())
+        else:
+            result.append(re.sub(r"[^\S\n]+", " ", raw_line).strip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(result)).strip()
+
+
+def strip_html_text(text: str) -> str:
+    """Strip HTML tags and decode entities into clean single-line text for rule summaries."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    return " ".join(unescape(cleaned).split())
 
 
 class _Reader(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.stack = []
-        self.all_text = []
-        self.main_text = []
+        self.stack: list[tuple[str, bool, bool]] = []
+        self.all_text: list[str] = []
+        self.main_text: list[str] = []
 
-    def emit(self, text):
+    def _in_tag(self, tag: str) -> bool:
+        return any(name == tag for name, _, _ in self.stack)
+
+    def emit(self, text: str) -> None:
         if any(noise for _, noise, _ in self.stack):
             return
         self.all_text.append(text)
         if any(main for _, _, main in self.stack):
             self.main_text.append(text)
 
-    def handle_starttag(self, tag, attrs):
-        attrs = {name: value or "" for name, value in attrs}
-        main = tag in {"article", "main"} or attrs.get("role", "").lower() == "main"
+    def handle_starttag(self, tag: str, attrs) -> None:
+        attrs_map = {name: value or "" for name, value in attrs}
+        main = tag in {"article", "main"} or attrs_map.get("role", "").lower() == "main"
         main |= bool(re.search(
             r"article|post-content|entry-content|markdown-body|prose",
-            attrs.get("class", "") + " " + attrs.get("id", ""), re.IGNORECASE,
+            attrs_map.get("class", "") + " " + attrs_map.get("id", ""), re.IGNORECASE,
         ))
+        in_pre = self._in_tag("pre")
         if tag not in VOID:
             self.stack.append((tag, tag in NOISE, main))
-        if tag in BLOCKS:
-            self.emit("\n\n" + ({"li": "• ", "blockquote": "> "}.get(tag, "")))
+        if tag == "pre":
+            self.emit("\n\n```\n")
+        elif tag == "code" and not in_pre:
+            self.emit("`")
+        elif tag in {"strong", "b"} and not in_pre:
+            self.emit("**")
+        elif tag == "hr":
+            self.emit("\n\n---\n\n")
+        elif tag == "br":
+            self.emit("\n")
+        elif tag in HEADINGS:
+            self.emit("\n\n" + HEADINGS[tag])
+        elif tag == "li":
+            self.emit("\n• ")
+        elif tag == "blockquote":
+            self.emit("\n\n> ")
+        elif tag in BLOCKS:
+            self.emit("\n\n")
 
-    def handle_startendtag(self, tag, attrs):
+    def handle_startendtag(self, tag: str, attrs) -> None:
         self.handle_starttag(tag, attrs)
         if tag not in VOID:
             self.handle_endtag(tag)
 
-    def handle_endtag(self, tag):
-        if tag in BLOCKS:
+    def handle_endtag(self, tag: str) -> None:
+        in_pre = self._in_tag("pre")
+        if tag == "pre":
+            self.emit("\n```\n\n")
+        elif tag == "code" and not in_pre:
+            self.emit("`")
+        elif tag in {"strong", "b"} and not in_pre:
+            self.emit("**")
+        elif tag == "li":
+            self.emit("\n")
+        elif tag in BLOCKS:
             self.emit("\n\n")
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
                 del self.stack[index:]
                 break
 
-    def handle_data(self, data):
+    def handle_data(self, data: str) -> None:
         self.emit(data)
 
 

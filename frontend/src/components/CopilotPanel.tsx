@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, LoaderCircle, Sparkles } from 'lucide-react'
 import { api, type CopilotScope, type CopilotMessage, type CopilotChatResponse, type CopilotReference, type Item, type Source } from '../api/client'
 import { getErrorMessage } from './shared'
+import MarkdownView from './MarkdownView'
 
 type ChatEntry = CopilotMessage & { response?: CopilotChatResponse }
 type ChatSession = { messages: ChatEntry[]; draft: string; busy: boolean; error: string }
@@ -105,7 +106,11 @@ export default function CopilotPanel({ item, sources, category, sourceId, scope,
             <Sparkles size={15} /> AI Copilot
             {message.response?.mode === 'fallback' && <span className="rounded-full bg-[#e3e7ed] px-2 py-0.5 text-[10px] text-[#444746]">本地速览</span>}
           </div>}
-          <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.8]">{message.content}</p>
+          {message.role === 'assistant' ? (
+            <MarkdownView content={message.content} compact />
+          ) : (
+            <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.7]">{message.content}</p>
+          )}
           {!!message.response?.references.length && <div className="mt-3 flex flex-col gap-2">
             {message.response.references.map((reference, referenceIndex) => <button type="button" key={reference.id}
               onClick={() => onReference(reference)} className="rounded-xl bg-[#f0f4f9] px-3 py-2 text-left text-[12px] hover:bg-[#d3e3fd]">

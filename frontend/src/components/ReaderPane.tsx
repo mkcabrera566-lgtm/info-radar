@@ -1,9 +1,33 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { EyeOff, ArrowUpRight, BookOpen, CheckCheck, Copy, LoaderCircle, Sparkles, Star } from 'lucide-react'
-import { api, relativeTime, type DigestToday, type CopilotScope, type Item, type Source, type FeedbackRuleCreate, type FeedbackScope } from '../api/client'
-import { SourceTypeIcon, sourceTypeLabel, scoreBadgeStyle } from './shared'
-
+import {
+  ArrowUpRight,
+  BookOpen,
+  CheckCheck,
+  Copy,
+  EyeOff,
+  LoaderCircle,
+  Maximize2,
+  Minimize2,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  ThumbsDown,
+  ThumbsUp,
+  X,
+} from 'lucide-react'
+import {
+  api,
+  relativeTime,
+  type CopilotScope,
+  type DigestToday,
+  type FeedbackRuleCreate,
+  type FeedbackScope,
+  type Item,
+  type Source,
+} from '../api/client'
+import { scoreBadgeStyle, SourceTypeIcon, sourceTypeLabel } from './shared'
 import CopilotPanel from './CopilotPanel'
+import MarkdownView from './MarkdownView'
 
 type Props = {
   topicId: number | undefined
@@ -37,8 +61,10 @@ type Props = {
 }
 
 export default function ReaderPane({
-  topicId, onFeedback,
-  tag: activeTag, onTagClick,
+  topicId,
+  onFeedback,
+  tag: activeTag,
+  onTagClick,
   onMuteTag,
   sources,
   digest,
@@ -67,303 +93,531 @@ export default function ReaderPane({
   const [feedbackTarget, setFeedbackTarget] = useState('source')
   const [feedbackScope, setFeedbackScope] = useState<FeedbackScope>(topicId ? 'topic' : 'global')
   const [feedbackReason, setFeedbackReason] = useState('')
-  useEffect(() => { setFeedbackScope(topicId ? 'topic' : 'global') }, [topicId])
-  useEffect(() => { setFeedbackTarget('source'); setFeedbackReason('') }, [selectedItem?.id])
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [reasonsOpen, setReasonsOpen] = useState(false)
+  const feedbackRef = useRef<HTMLDivElement>(null)
   const referenceVersion = useRef(0)
-  useEffect(() => { referenceVersion.current++ }, [selectedItem?.id, category, sourceId])
+
+  useEffect(() => {
+    setFeedbackScope(topicId ? 'topic' : 'global')
+  }, [topicId])
+
+  useEffect(() => {
+    setFeedbackTarget('source')
+    setFeedbackReason('')
+    setFeedbackOpen(false)
+    setReasonsOpen(false)
+  }, [selectedItem?.id])
+
+  useEffect(() => {
+    referenceVersion.current++
+  }, [selectedItem?.id, category, sourceId])
+
+  useEffect(() => {
+    if (!feedbackOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (feedbackRef.current && !feedbackRef.current.contains(event.target as Node)) {
+        setFeedbackOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => window.removeEventListener('mousedown', onPointerDown)
+  }, [feedbackOpen])
+
+  const isExpanded = expandedItemId === selectedItem?.id && paneMode === 'reader'
+
   return (
-    <aside className={`hidden min-w-[360px] flex-col overflow-hidden rounded-[22px] bg-white ring-1 ring-[#e3e7ed]/80 lg:flex ${expandedItemId === selectedItem?.id && paneMode === 'reader' ? 'w-[68%] max-w-[960px]' : 'w-[42%] max-w-[540px]'}`}>
-      <div className="flex shrink-0 gap-1 border-b border-[#edf1f7] p-3" aria-label="阅读面板模式">
-        {(['reader', 'copilot'] as const).map((mode) => (
-          <button key={mode} type="button" aria-pressed={paneMode === mode}
-            onClick={() => mode === 'copilot' ? openCopilot() : setPaneMode('reader')}
-            className={`flex-1 rounded-full px-4 py-2 text-[13px] font-medium ${paneMode === mode ? 'bg-[#d3e3fd] text-[#041e49]' : 'bg-[#f0f4f9] text-[#444746] hover:bg-[#d3e3fd]'}`}>
-            {mode === 'reader' ? '精读视图' : 'AI Copilot'}
-          </button>
-        ))}
+    <aside
+      className={`hidden min-w-[380px] flex-col overflow-hidden rounded-[20px] bg-white ring-1 ring-[#e6e8ee] transition-[width] duration-200 lg:flex ${
+        isExpanded ? 'w-[66%] max-w-[920px]' : 'w-[44%] max-w-[580px]'
+      }`}
+    >
+      {/* Unified Top Mode & Action Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#eff1f5] px-4 py-2.5">
+        <div className="inline-flex rounded-full bg-[#f1f3f6] p-0.5" role="group" aria-label="阅读面板模式">
+          {(['reader', 'copilot'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={paneMode === mode}
+              onClick={() => (mode === 'copilot' ? openCopilot() : setPaneMode('reader'))}
+              className={`rounded-full px-3.5 py-1 text-[12.5px] font-medium transition-colors ${
+                paneMode === mode
+                  ? 'bg-white text-[#181a1f] shadow-2xs'
+                  : 'text-[#6c737f] hover:text-[#181a1f]'
+              }`}
+            >
+              {mode === 'reader' ? '精读' : 'AI Copilot'}
+            </button>
+          ))}
+        </div>
+
+        {paneMode === 'reader' && selectedItem && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={pending.has(`item-${selectedItem.id}`)}
+              title={selectedItem.is_starred ? '取消收藏 (S)' : '收藏 (S)'}
+              aria-label={selectedItem.is_starred ? '取消收藏' : '收藏'}
+              onClick={() => handleUpdateItem(selectedItem, { is_starred: !selectedItem.is_starred })}
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                selectedItem.is_starred
+                  ? 'bg-[#fef7e0] text-[#d97706]'
+                  : 'text-[#5c6370] hover:bg-[#f1f3f6]'
+              }`}
+            >
+              <Star size={15} fill={selectedItem.is_starred ? 'currentColor' : 'none'} />
+            </button>
+
+            <button
+              type="button"
+              disabled={pending.has(`item-${selectedItem.id}`)}
+              title={selectedItem.is_read ? '标为未读' : '标为已读'}
+              aria-label={selectedItem.is_read ? '标为未读' : '标为已读'}
+              onClick={() => handleUpdateItem(selectedItem, { is_read: !selectedItem.is_read })}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#5c6370] transition-colors hover:bg-[#f1f3f6]"
+            >
+              <CheckCheck size={15} />
+            </button>
+
+            <button
+              type="button"
+              disabled={pending.has(`item-${selectedItem.id}`)}
+              title="不感兴趣 (X)"
+              aria-label="不感兴趣"
+              onClick={() => void handleUpdateItem(selectedItem, { is_dismissed: true })}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#5c6370] transition-colors hover:bg-[#f1f3f6]"
+            >
+              <EyeOff size={15} />
+            </button>
+
+            {/* Preference Tuning Popover */}
+            <div ref={feedbackRef} className="relative">
+              <button
+                type="button"
+                title="调教推荐偏好"
+                aria-label="调教推荐偏好"
+                aria-expanded={feedbackOpen}
+                onClick={() => setFeedbackOpen((open) => !open)}
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                  feedbackOpen ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'text-[#5c6370] hover:bg-[#f1f3f6]'
+                }`}
+              >
+                <SlidersHorizontal size={14} />
+              </button>
+
+              {feedbackOpen && (
+                <div className="absolute right-0 z-30 mt-2 w-[290px] rounded-2xl border border-[#e6e8ee] bg-white p-4 shadow-[0_12px_32px_rgba(15,23,42,0.12)]">
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="text-[13px] font-semibold text-[#181a1f]">偏好反馈</span>
+                    <button
+                      type="button"
+                      aria-label="关闭偏好反馈"
+                      onClick={() => setFeedbackOpen(false)}
+                      className="rounded-full p-1 text-[#6c737f] hover:bg-[#f1f3f6]"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="space-y-2.5 text-[12px]">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        aria-label="反馈目标"
+                        value={feedbackTarget}
+                        onChange={(e) => setFeedbackTarget(e.target.value)}
+                        className="min-w-0 rounded-xl border border-[#e6e8ee] bg-[#f8f9fb] px-2.5 py-2 text-[#181a1f] outline-none focus:border-[#0b57d0]"
+                      >
+                        <option value="source">源：{selectedItem.source_name}</option>
+                        {selectedItem.tags.map((tag) => (
+                          <option key={tag} value={`tag:${tag}`}>
+                            标签：#{tag}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="反馈作用域"
+                        value={feedbackScope}
+                        onChange={(e) => setFeedbackScope(e.target.value as FeedbackScope)}
+                        className="rounded-xl border border-[#e6e8ee] bg-[#f8f9fb] px-2.5 py-2 text-[#181a1f] outline-none focus:border-[#0b57d0]"
+                      >
+                        <option value="global">全局生效</option>
+                        {topicId !== undefined && <option value="topic">当前专题</option>}
+                        <option value="source">当前信源</option>
+                      </select>
+                    </div>
+                    <input
+                      aria-label="反馈原因"
+                      placeholder="记录原因（选填，例如：干货多 / 营销文）"
+                      maxLength={120}
+                      value={feedbackReason}
+                      onChange={(e) => setFeedbackReason(e.target.value)}
+                      className="w-full rounded-xl border border-[#e6e8ee] bg-[#f8f9fb] px-3 py-2 text-[#181a1f] outline-none focus:border-[#0b57d0]"
+                    />
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={pending.has('feedback-create')}
+                        onClick={() => {
+                          void onFeedback({
+                            scope: feedbackScope,
+                            scope_id:
+                              feedbackScope === 'topic'
+                                ? topicId
+                                : feedbackScope === 'source'
+                                  ? selectedItem.source_id
+                                  : null,
+                            target_type: feedbackTarget === 'source' ? 'source' : 'tag',
+                            target_value:
+                              feedbackTarget === 'source' ? String(selectedItem.source_id) : feedbackTarget.slice(4),
+                            sentiment: 'boost',
+                            reason: feedbackReason,
+                          })
+                          setFeedbackOpen(false)
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#e6f4ea] px-3 py-2 font-medium text-[#137333] hover:bg-[#d4edda] disabled:opacity-50"
+                      >
+                        <ThumbsUp size={13} />
+                        <span>多看此类 +2</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pending.has('feedback-create')}
+                        onClick={() => {
+                          void onFeedback({
+                            scope: feedbackScope,
+                            scope_id:
+                              feedbackScope === 'topic'
+                                ? topicId
+                                : feedbackScope === 'source'
+                                  ? selectedItem.source_id
+                                  : null,
+                            target_type: feedbackTarget === 'source' ? 'source' : 'tag',
+                            target_value:
+                              feedbackTarget === 'source' ? String(selectedItem.source_id) : feedbackTarget.slice(4),
+                            sentiment: 'demote',
+                            reason: feedbackReason,
+                          })
+                          setFeedbackOpen(false)
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#fce8e6] px-3 py-2 font-medium text-[#c5221f] hover:bg-[#f9d6d2] disabled:opacity-50"
+                      >
+                        <ThumbsDown size={13} />
+                        <span>少看此类 -2</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyUrl(selectedItem.url)}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#5c6370] transition-colors hover:bg-[#f1f3f6]"
+              title="复制链接"
+              aria-label="复制链接"
+            >
+              <Copy size={14} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExpandedItemId((id) => (id === selectedItem.id ? null : selectedItem.id))}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#5c6370] transition-colors hover:bg-[#f1f3f6]"
+              title={isExpanded ? '退出宽屏' : '宽屏沉浸阅读 (F)'}
+              aria-label={isExpanded ? '退出宽屏' : '宽屏沉浸阅读'}
+            >
+              {isExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+
+            {/^https?:\/\//i.test(selectedItem.url) && (
+              <a
+                href={selectedItem.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ml-1 inline-flex h-8 items-center gap-1 rounded-full bg-[#e8f0fe] px-3 text-[12px] font-medium text-[#0b57d0] transition-colors hover:bg-[#d2e3fc]"
+              >
+                <span>原文</span>
+                <ArrowUpRight size={13} />
+              </a>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Copilot Panel */}
       <div className={paneMode === 'copilot' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-        <CopilotPanel item={selectedItem} sources={sources} category={category} sourceId={sourceId}
-          extracting={!!selectedItem && pending.has(`extract-${selectedItem.id}`)} onExtract={handleExtractItem}
+        <CopilotPanel
+          item={selectedItem}
+          sources={sources}
+          category={category}
+          sourceId={sourceId}
+          extracting={!!selectedItem && pending.has(`extract-${selectedItem.id}`)}
+          onExtract={handleExtractItem}
           onContextLoaded={onContextLoaded}
-          scope={copilotScope} setScope={setCopilotScope} focusToken={copilotFocus}
-          visible={paneMode === 'copilot'} onReference={async (reference) => {
+          scope={copilotScope}
+          setScope={setCopilotScope}
+          focusToken={copilotFocus}
+          visible={paneMode === 'copilot'}
+          onReference={async (reference) => {
             const version = ++referenceVersion.current
-            const item = selectedItem?.id === reference.id ? selectedItem : items.find((entry) => entry.id === reference.id)
-            if (item) { handleSelectItem(item); setPaneMode('reader') }
-            else {
+            const item =
+              selectedItem?.id === reference.id ? selectedItem : items.find((entry) => entry.id === reference.id)
+            if (item) {
+              handleSelectItem(item)
+              setPaneMode('reader')
+            } else {
               try {
                 const detail = await api.getItem(reference.id)
                 if (version !== referenceVersion.current) return
-                handleSelectItem(detail); setPaneMode('reader')
+                handleSelectItem(detail)
+                setPaneMode('reader')
               } catch {
                 if (version === referenceVersion.current && /^https?:\/\//i.test(reference.url)) {
                   window.open(reference.url, '_blank', 'noopener,noreferrer')
                 }
               }
             }
-          }} />
+          }}
+        />
       </div>
-      {paneMode === 'reader' && (selectedItem ? (
-        <>
-          {/* Reader Action Toolbar */}
-          <div className="flex shrink-0 items-center justify-between border-b border-[#edf1f7] px-5 py-3">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={pending.has(`item-${selectedItem.id}`)}
-                onClick={() =>
-                  handleUpdateItem(selectedItem, {
-                    is_starred: !selectedItem.is_starred,
-                  })
-                }
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors ${
-                  selectedItem.is_starred
-                    ? 'bg-[#fef7e0] text-[#b06000]'
-                    : 'text-[#444746] hover:bg-[#f0f4f9]'
-                }`}
-              >
-                <Star
-                  size={15}
-                  fill={selectedItem.is_starred ? 'currentColor' : 'none'}
-                />
-                <span>{selectedItem.is_starred ? '已收藏' : '收藏'}</span>
-              </button>
 
-              <button
-                type="button"
-                disabled={pending.has(`item-${selectedItem.id}`)}
-                onClick={() =>
-                  handleUpdateItem(selectedItem, {
-                    is_read: !selectedItem.is_read,
-                  })
-                }
-                className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium text-[#444746] transition-colors hover:bg-[#f0f4f9]"
-              >
-                <CheckCheck size={15} />
-                <span>{selectedItem.is_read ? '标为未读' : '标为已读'}</span>
-              </button>
-
-              <button type="button" disabled={pending.has(`item-${selectedItem.id}`)} title="不感兴趣 (X)" onClick={() => void handleUpdateItem(selectedItem, { is_dismissed: true })} className="rounded-full p-2 text-[#444746] hover:bg-[#f0f4f9]"><EyeOff size={15} /><span className="sr-only">不感兴趣</span></button>
-              <button
-                type="button"
-                onClick={() => void handleCopyUrl(selectedItem.url)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#444746] transition-colors hover:bg-[#f0f4f9]"
-                title="复制链接"
-                aria-label="复制链接"
-              >
-                <Copy size={14} />
-              </button>
-            </div>
-
-            {/^https?:\/\//i.test(selectedItem.url) && (
-              <a
-                href={selectedItem.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#e8f0fe] px-3.5 text-[12.5px] font-medium text-[#1967d2] transition-colors hover:bg-[#d2e3fc]"
-              >
-                <span>阅读原文</span>
-                <ArrowUpRight size={14} />
-              </a>
-            )}
-          </div>
-
-          {/* Reader Body */}
+      {/* Editorial Reader Body */}
+      {paneMode === 'reader' &&
+        (selectedItem ? (
           <div className="pane-scroll flex-1 overflow-y-auto px-7 py-6">
-            {/* Source & Time Meta */}
-            <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#5f6368]">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#f0f4f9] px-2.5 py-1 font-medium text-[#444746]">
-                <SourceTypeIcon type={selectedItem.source_type} size={13} />
-                {selectedItem.source_name}
-              </span>
-              <span>·</span>
-              <span>{sourceTypeLabel(selectedItem.source_type)}</span>
-              <span>·</span>
-              <time
-                dateTime={selectedItem.published_at ?? selectedItem.fetched_at}
-              >
-                {relativeTime(
-                  selectedItem.published_at ?? selectedItem.fetched_at,
-                )}
-              </time>
-            </div>
-
-            {/* Title */}
-            <h2 className="mt-4 text-[21px] leading-[1.4] font-semibold tracking-[-0.015em] text-[#1f1f1f]">
-              {selectedItem.title}
-            </h2>
-            <details className="my-3 rounded-2xl bg-[#f0f4f9] p-3 text-sm">
-              <summary className="cursor-pointer font-medium">排序依据 · {selectedItem.effective_score} / 10</summary>
-              <ul className="mt-2 space-y-1 text-xs text-[#5f6368]">{(selectedItem.score_reasons.length ? selectedItem.score_reasons : [`基础分 ${selectedItem.score}`]).map((reason, index) => <li key={index}>{reason}</li>)}</ul>
-            </details>
-            <fieldset className="my-3 space-y-2 rounded-2xl border border-[#e3e7ed] p-3 text-xs">
-              <legend className="px-1 font-medium">偏好反馈</legend>
-              <div className="flex flex-wrap gap-2">
-                <select aria-label="反馈目标" value={feedbackTarget} onChange={e => setFeedbackTarget(e.target.value)} className="min-w-0 max-w-full rounded-lg bg-[#f0f4f9] p-2"><option value="source">信息源：{selectedItem.source_name}</option>{selectedItem.tags.map(tag => <option key={tag} value={`tag:${tag}`}>标签：{tag}</option>)}</select>
-                <select aria-label="反馈作用域" value={feedbackScope} onChange={e => setFeedbackScope(e.target.value as FeedbackScope)} className="rounded-lg bg-[#f0f4f9] p-2"><option value="global">全局</option>{topicId !== undefined && <option value="topic">当前专题</option>}<option value="source">当前信息源</option></select>
-              </div>
-              <input aria-label="反馈原因" placeholder="原因（选填）" maxLength={120} value={feedbackReason} onChange={e => setFeedbackReason(e.target.value)} className="w-full rounded-lg bg-[#f0f4f9] p-2" />
-              <div className="flex flex-wrap gap-2">{(['boost', 'demote'] as const).map(sentiment => <button key={sentiment} disabled={pending.has('feedback-create')} className="rounded-full bg-[#d3e3fd] px-3 py-2 disabled:opacity-50" onClick={() => void onFeedback({ scope: feedbackScope, scope_id: feedbackScope === 'topic' ? topicId : feedbackScope === 'source' ? selectedItem.source_id : null, target_type: feedbackTarget === 'source' ? 'source' : 'tag', target_value: feedbackTarget === 'source' ? String(selectedItem.source_id) : feedbackTarget.slice(4), sentiment, reason: feedbackReason })}>{sentiment === 'boost' ? '多看此类 (+2)' : '少看此类 (-2)'}</button>)}</div>
-            </fieldset>
-
-
-            {/* Score & Tags Row */}
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold ${scoreBadgeStyle(
-                  selectedItem.effective_score,
-                )}`}
-              >
-                <Sparkles size={13} />
-                相关性 {selectedItem.effective_score} / 10
-              </span>
-              {selectedItem.tags.map((tag, i) => (
-                <span key={`${tag}-${i}`} className="inline-flex items-center rounded-full bg-[#f0f4f9]">
-                  <button type="button" aria-pressed={activeTag?.trim().toLowerCase() === tag.trim().toLowerCase()} onClick={() => onTagClick(tag)} className={`rounded-full px-3 py-1 text-[12px] ${activeTag?.trim().toLowerCase() === tag.trim().toLowerCase() ? 'bg-[#d3e3fd] text-[#041e49]' : 'text-[#444746] hover:bg-[#e3e7ed]'}`}>#{tag}</button>
-                  <button type="button" title={`屏蔽 #${tag}：将隐藏后续标题或标签命中的内容`} aria-label={`屏蔽标签 ${tag}`} onClick={() => void onMuteTag(tag)} className="rounded-full px-2 py-1 text-[12px] text-[#5f6368] hover:bg-[#e3e7ed]">屏蔽</button>
+            <div className={isExpanded ? 'mx-auto max-w-[680px]' : ''}>
+              {/* Meta Row */}
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#6c737f]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#3c4043]">
+                  <SourceTypeIcon type={selectedItem.source_type} size={13} />
+                  {selectedItem.source_name}
                 </span>
-              ))}
-            </div>
-
-            {/* Gemini-style AI Summary Card */}
-            <div className="mt-6 rounded-2xl bg-[#f0f4f9] p-5">
-              <div className="flex items-center gap-2 text-[12px] font-semibold text-[#0b57d0]">
-                <Sparkles size={15} />
-                <span>AI 摘要与要点</span>
+                <span className="text-[#d0d5dd]">·</span>
+                <span>{sourceTypeLabel(selectedItem.source_type)}</span>
+                <span className="text-[#d0d5dd]">·</span>
+                <time dateTime={selectedItem.published_at ?? selectedItem.fetched_at}>
+                  {relativeTime(selectedItem.published_at ?? selectedItem.fetched_at)}
+                </time>
               </div>
-              <p className="mt-2.5 text-[14px] leading-[1.75] whitespace-pre-line text-[#1f1f1f]">
-                {selectedItem.summary.trim()
-                  ? selectedItem.summary
-                  : '该条目暂无摘要，点击右上角“阅读原文”直接查看完整内容。'}
-              </p>
-            </div>
 
-            <div className="mt-5 rounded-2xl bg-[#e8f0fe]/75 p-5">
-              <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-[#0b57d0]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Sparkles size={15} />
-                  <span>AI 深度解读</span>
-                </span>
+              {/* Editorial Title */}
+              <h2 className="mt-3 text-[22px] leading-[1.38] font-semibold tracking-[-0.02em] text-[#181a1f]">
+                {selectedItem.title}
+              </h2>
+
+              {/* Compact Score & Tags Row */}
+              <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={pending.has(`analysis-${selectedItem.id}`)}
-                  onClick={() =>
-                    void runAction(`analysis-${selectedItem.id}`, async () => {
-                      const updated = await api.analyzeItem(
-                        selectedItem.id,
-                        !!selectedItem.deep_analysis,
-                      )
-                      onItemUpdated(updated)
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0b57d0] shadow-xs transition-colors hover:bg-[#f8fafd] disabled:opacity-50"
+                  onClick={() => setReasonsOpen((open) => !open)}
+                  aria-expanded={reasonsOpen}
+                  title="点击查看排序依据"
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-semibold transition-opacity hover:opacity-85 ${scoreBadgeStyle(
+                    selectedItem.effective_score,
+                  )}`}
                 >
-                  {pending.has(`analysis-${selectedItem.id}`) && (
-                    <LoaderCircle size={13} className="spin" />
-                  )}
-                  <span>
-                    {pending.has(`analysis-${selectedItem.id}`)
-                      ? '解读中…'
-                      : selectedItem.deep_analysis
-                        ? '重新解读'
-                        : 'AI 深度解读'}
+                  <Sparkles size={12} />
+                  <span>相关性 {selectedItem.effective_score}/10</span>
+                </button>
+
+                {selectedItem.tags.map((tag, i) => (
+                  <span
+                    key={`${tag}-${i}`}
+                    className="group/tag inline-flex items-center rounded-full bg-[#f1f3f6] transition-colors hover:bg-[#e7ebf1]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={activeTag?.trim().toLowerCase() === tag.trim().toLowerCase()}
+                      onClick={() => onTagClick(tag)}
+                      className={`rounded-full px-2.5 py-1 text-[11.5px] ${
+                        activeTag?.trim().toLowerCase() === tag.trim().toLowerCase()
+                          ? 'bg-[#dce8fc] font-medium text-[#0842a0]'
+                          : 'text-[#4a4f59]'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                    <button
+                      type="button"
+                      title={`屏蔽标签 #${tag}`}
+                      aria-label={`屏蔽标签 ${tag}`}
+                      onClick={() => void onMuteTag(tag)}
+                      className="mr-1 hidden h-4 w-4 items-center justify-center rounded-full text-[#6c737f] hover:bg-[#d8dee6] hover:text-[#181a1f] group-hover/tag:inline-flex"
+                    >
+                      <X size={10} />
+                    </button>
                   </span>
-                </button>
+                ))}
               </div>
-              {selectedItem.deep_analysis ? (
-                <p className="mt-3 whitespace-pre-line text-[14px] leading-[1.8] text-[#1f1f1f]">
-                  {selectedItem.deep_analysis}
-                </p>
-              ) : (
-                <p className="mt-2.5 text-[13px] text-[#444746]">
-                  点击右上角「AI 深度解读」，立即生成核心结论、关键要点与关注理由。
-                </p>
+
+              {/* On-demand Score Explanation Drawer */}
+              {reasonsOpen && (
+                <div className="mt-3 rounded-xl border border-[#e6e8ee] bg-[#f8f9fb] px-3.5 py-2.5 text-[12px] text-[#4a4f59]">
+                  <div className="mb-1 font-medium text-[#181a1f]">排序依据</div>
+                  <ul className="list-disc space-y-0.5 pl-4">
+                    {(selectedItem.score_reasons.length
+                      ? selectedItem.score_reasons
+                      : [`基础分 ${selectedItem.score}`]
+                    ).map((reason, idx) => (
+                      <li key={idx}>{reason}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
-              <button type="button" onClick={() => openCopilot('item')}
-                className="mt-3 rounded-full bg-white px-4 py-2 text-[12px] font-medium text-[#0b57d0] hover:bg-[#d3e3fd]">
-                向 Copilot 追问这篇
-              </button>
-            </div>
-            <section className="mt-5 rounded-[24px] bg-[#f0f4f9] p-5" aria-label="正文全文">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="inline-flex items-center gap-2 text-[14px] font-semibold text-[#1f1f1f]"><BookOpen size={17} />正文全文</h3>
-                {selectedItem.full_content.trim() && <span className="rounded-full bg-[#d3e3fd] px-3 py-1 text-[12px] text-[#041e49]">约 {Math.max(1, Math.ceil(selectedItem.full_content.replace(/\s/g, '').length / 400))} 分钟 · {selectedItem.full_content.replace(/\s/g, '').length} 字</span>}
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" disabled={pending.has(`extract-${selectedItem.id}`)}
-                  onClick={() => void handleExtractItem(selectedItem, !!selectedItem.full_content.trim())}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#0b57d0] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#0842a0] disabled:opacity-50">
-                  {pending.has(`extract-${selectedItem.id}`) && <LoaderCircle size={14} className="spin" />}
-                  {pending.has(`extract-${selectedItem.id}`) ? '抓取中…' : selectedItem.full_content.trim() ? '重新抓取' : '抓取全文'}
-                </button>
-                {selectedItem.full_content.trim() && <button type="button" aria-expanded={expandedItemId === selectedItem.id}
-                  onClick={() => setExpandedItemId((id) => id === selectedItem.id ? null : selectedItem.id)}
-                  className="rounded-full px-4 py-2 text-[12px] font-medium text-[#0b57d0] hover:bg-[#d3e3fd]">
-                  {expandedItemId === selectedItem.id ? '收起全文' : '展开全文 · 沉浸阅读'}
-                </button>}
-              </div>
-              {selectedItem.full_content.trim() ? <div className={`mt-4 whitespace-pre-line break-words text-[15px] leading-[1.85] text-[#1f1f1f] ${expandedItemId === selectedItem.id ? '' : 'max-h-72 overflow-y-auto'}`}>
-                {selectedItem.full_content}
-              </div> : <p className="mt-3 text-[13px] leading-relaxed text-[#444746]">按需载入网页正文，在这里精读，并为 AI 解读与伴读补全上下文。快捷键 F 抓取或展开全文。</p>}
-            </section>
-            {/* Link Preview Box */}
-            {selectedItem.related_sources.length > 0 && <section className="mt-5 rounded-2xl bg-[#f0f4f9] p-4">
-              <h3 className="text-[13px] font-semibold text-[#1f1f1f]">同时被以下来源收录（{selectedItem.related_sources.length}）</h3>
-              <ul className="mt-3 space-y-2 text-[12px] text-[#444746]">
-                {selectedItem.related_sources.map(source => <li key={source.item_id} className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{source.source_name}</span>
-                  <span className="rounded-full bg-[#d3e3fd] px-2 py-0.5">{sourceTypeLabel(source.source_type)}</span>
-                  <span>{relativeTime(source.published_at ?? source.fetched_at)}</span>
-                  {/^https?:\/\//i.test(source.url) && <a href={source.url} target="_blank" rel="noopener noreferrer" className="text-[#0b57d0] hover:underline">原文 ↗</a>}
-                </li>)}
-              </ul>
-            </section>}
-            {/^https?:\/\//i.test(selectedItem.url) && (
-              <a
-                href={selectedItem.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-5 flex items-center justify-between gap-3 rounded-2xl border border-[#e3e7ed] px-4 py-3.5 transition-colors hover:border-[#c2e7ff] hover:bg-[#f8fafd]"
-              >
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[#1f1f1f]">
-                    前往原始来源页面
+
+              {/* AI Summary & Quick Actions Card */}
+              <div className="mt-5 rounded-2xl border border-[#e6eaf2] bg-[#f7f9fc] p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0b57d0]">
+                    <Sparkles size={14} />
+                    <span>核心摘要</span>
                   </div>
-                  <div className="mt-0.5 truncate text-[12px] text-[#5f6368]">
-                    {selectedItem.url}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={pending.has(`analysis-${selectedItem.id}`)}
+                      onClick={() =>
+                        void runAction(`analysis-${selectedItem.id}`, async () => {
+                          const updated = await api.analyzeItem(selectedItem.id, !!selectedItem.deep_analysis)
+                          onItemUpdated(updated)
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 text-[11.5px] font-medium text-[#0b57d0] ring-1 ring-[#dce3ef] transition-colors hover:bg-[#e8f0fe] disabled:opacity-50"
+                    >
+                      {pending.has(`analysis-${selectedItem.id}`) && <LoaderCircle size={12} className="spin" />}
+                      <span>
+                        {pending.has(`analysis-${selectedItem.id}`)
+                          ? '解读中…'
+                          : selectedItem.deep_analysis
+                            ? '重新解读'
+                            : 'AI 深度解读'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openCopilot('item')}
+                      className="rounded-full bg-white px-3 py-1 text-[11.5px] font-medium text-[#4a4f59] ring-1 ring-[#e6e8ee] transition-colors hover:bg-[#f1f3f6]"
+                    >
+                      追问这篇
+                    </button>
                   </div>
                 </div>
-                <ArrowUpRight size={17} className="shrink-0 text-[#0b57d0]" />
-              </a>
-            )}
-          </div>
-        </>
-      ) : (
-        /* Refined NotebookLM-style Empty Reader State */
-        <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#f0f4f9] text-[#0b57d0]">
-            <BookOpen size={28} />
-          </div>
-          <h3 className="mt-5 text-[16px] font-semibold text-[#1f1f1f]">
-            阅读与 AI 摘要面板
-          </h3>
-          <p className="mt-2 max-w-[280px] text-[13px] leading-relaxed text-[#5f6368]">
-            在中间动态流中点击任意条目，即可在这里沉浸阅读 AI 摘要、兴趣评分与原文入口。
-          </p>
-          <div className="mt-6 w-full max-w-[280px] rounded-2xl bg-[#f8fafd] p-4 text-left text-[12px] text-[#444746]">
-            <div className="font-semibold text-[#1f1f1f]">当前雷达状态</div>
-            <div className="mt-2 flex justify-between">
-              <span className="text-[#5f6368]">启用信息源</span>
-              <span className="font-medium">{enabledCount} 个</span>
+
+                <div className="mt-3">
+                  {selectedItem.summary.trim() ? (
+                    <MarkdownView content={selectedItem.summary} compact />
+                  ) : (
+                    <p className="text-[13.5px] leading-relaxed text-[#6c737f]">
+                      该条目暂无摘要，可点击下方「抓取全文」或右上角「原文」阅读完整内容。
+                    </p>
+                  )}
+                </div>
+
+                {selectedItem.deep_analysis && (
+                  <div className="mt-4 border-t border-[#e3e8f2] pt-4">
+                    <div className="mb-2 text-[11.5px] font-semibold tracking-wide text-[#0b57d0]">
+                      AI 深度精读
+                    </div>
+                    <MarkdownView content={selectedItem.deep_analysis} compact />
+                  </div>
+                )}
+              </div>
+
+              {/* Full Article Reader Section */}
+              <section className="mt-6" aria-label="正文全文">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eff1f5] pb-3">
+                  <div className="flex items-center gap-2">
+                    <h3 className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#181a1f]">
+                      <BookOpen size={15} className="text-[#0b57d0]" />
+                      <span>原文正文</span>
+                    </h3>
+                    {selectedItem.full_content.trim() && (
+                      <span className="text-[11.5px] text-[#6c737f]">
+                        约 {Math.max(1, Math.ceil(selectedItem.full_content.replace(/\s/g, '').length / 400))} 分钟 ·{' '}
+                        {selectedItem.full_content.replace(/\s/g, '').length} 字
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={pending.has(`extract-${selectedItem.id}`)}
+                      onClick={() => void handleExtractItem(selectedItem, !!selectedItem.full_content.trim())}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#0b57d0] px-3.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0842a0] disabled:opacity-50"
+                    >
+                      {pending.has(`extract-${selectedItem.id}`) && <LoaderCircle size={13} className="spin" />}
+                      <span>
+                        {pending.has(`extract-${selectedItem.id}`)
+                          ? '抓取中…'
+                          : selectedItem.full_content.trim()
+                            ? '重新抓取'
+                            : '抓取全文'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {selectedItem.full_content.trim() ? (
+                  <div className="mt-4">
+                    <MarkdownView content={selectedItem.full_content} />
+                  </div>
+                ) : (
+                  <p className="mt-4 rounded-xl bg-[#f8f9fb] px-4 py-3.5 text-[13px] leading-relaxed text-[#6c737f]">
+                    按需抓取网页正文并保留标题、列表与代码块排版。快捷键 <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] ring-1 ring-[#e6e8ee]">F</kbd> 快速抓取或切换宽屏沉浸阅读。
+                  </p>
+                )}
+              </section>
+
+              {/* Related Cross-Source Mentions */}
+              {selectedItem.related_sources.length > 0 && (
+                <section className="mt-7 rounded-2xl border border-[#eff1f5] bg-[#f8f9fb] p-4">
+                  <h3 className="text-[12.5px] font-semibold text-[#181a1f]">
+                    同时被其他 {selectedItem.related_sources.length} 个来源收录
+                  </h3>
+                  <ul className="mt-2.5 space-y-2 text-[12px] text-[#4a4f59]">
+                    {selectedItem.related_sources.map((source) => (
+                      <li key={source.item_id} className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-[#181a1f]">{source.source_name}</span>
+                        <span className="rounded-md bg-white px-1.5 py-0.5 text-[11px] text-[#6c737f] ring-1 ring-[#e6e8ee]">
+                          {sourceTypeLabel(source.source_type)}
+                        </span>
+                        <span className="text-[#80868b]">{relativeTime(source.published_at ?? source.fetched_at)}</span>
+                        {/^https?:\/\//i.test(source.url) && (
+                          <a
+                            href={source.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ml-auto text-[#0b57d0] hover:underline"
+                          >
+                            原文 ↗
+                          </a>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
             </div>
-            <div className="mt-1.5 flex justify-between">
-              <span className="text-[#5f6368]">今日日期</span>
-              <span className="font-medium">{digest?.date ?? '—'}</span>
+          </div>
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center px-8 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f1f3f6] text-[#0b57d0]">
+              <BookOpen size={24} />
+            </div>
+            <h3 className="mt-4 text-[15px] font-semibold text-[#181a1f]">选择一篇动态开始精读</h3>
+            <p className="mt-1.5 max-w-[260px] text-[13px] leading-relaxed text-[#6c737f]">
+              支持 <kbd className="rounded bg-[#f1f3f6] px-1.5 py-0.5 font-mono text-[11px]">J/K</kbd> 上下切换、
+              <kbd className="rounded bg-[#f1f3f6] px-1.5 py-0.5 font-mono text-[11px]">F</kbd> 抓全文与宽屏阅读、
+              <kbd className="rounded bg-[#f1f3f6] px-1.5 py-0.5 font-mono text-[11px]">C</kbd> 唤起 Copilot。
+            </p>
+            <div className="mt-5 flex items-center gap-4 text-[12px] text-[#6c737f]">
+              <span>活跃源 {enabledCount} 个</span>
+              <span>·</span>
+              <span>{digest?.date ?? '今日'}</span>
             </div>
           </div>
-        </div>
-      ))}
+        ))}
     </aside>
   )
 }
