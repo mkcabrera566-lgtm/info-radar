@@ -113,6 +113,8 @@
 - `POST /api/sources/import/opml` → 请求体 `{"opml": string}`，幂等导入 RSS 源（按归一化 URL 去重跳过），返回 `ImportSourcesResult`
 - `GET /api/sources/export/json` → 导出全部类型信息源配置 JSON：`{"version": 1, "exported_at": string, "sources": Array<{name, type, category, config, enabled}>}`
 - `POST /api/sources/import/json` → 请求体 `{"sources": Array<{name, type, category?, config, enabled?}>}`，幂等导入全部类型信息源，返回 `ImportSourcesResult`
+- `GET /api/source-packs` → 返回内置高质量精选订阅源包列表 `SourcePack[]`，并实时对照已订阅源标记每项 `installed` 状态及 `installed_count`
+- `POST /api/source-packs/{pack_id}/install` → 幂等一键安装指定精选订阅源包（重复源自动跳过），返回 `ImportSourcesResult`（包不存在返回 `404`）
 
 `Source` 响应类型（严格可空性）：
 ```ts
@@ -224,17 +226,36 @@ interface Item {
     ```
   - 当已有抓取任务正在执行时，**立即返回** `status: "already_running"`（不排队阻塞）。
 - `GET /api/digest/today`
-  - **统一口径**：按**本机系统时区自然日 00:00:00 对应的 UTC 时间**筛选 `fetched_at >= today_start_utc`，排除已手动隐藏及命中屏蔽词的条目，并按非空 `canonical_url` 执行跨源同链接折叠（确保同一新闻不重复计入 `total_today`、`high_score_count` 与 `top_items`）；高分阈值固定为 `score >= 7`；`top_items` 返回最多 20 条高分代表条目。
+  - **统一口径**：按**本机系统时区自然日 00:00:00 对应的 UTC 时间**筛选 `fetched_at >= today_start_utc`，排除已手动隐藏及命中屏蔽词的条目，并按非空 `canonical_url` 执行跨源同链接折叠（确保同一新闻不重复计入 `total_today`、`high_score_count` 与 `top_items`）；高分阈值固定为 `score >= 7`；`top_items` 返回最多 20 条高分代表条目；当今日暂无高分条目时，`fallback_items` 返回近 7 天内最多 6 条高分代表条目供首屏补看。
   - 返回：
     ```ts
+    interface DigestCategoryStat {
+      category: string;
+      total: number;
+      high_score: number;
+    }
+
+    interface DigestTagStat {
+      tag: string;
+      count: number;
+    }
+
     interface DigestToday {
       date: string;             // 本机时区 YYYY-MM-DD
       since_utc: string;        // 今日 0 点对应的 ISO-8601 UTC（前端可直接复用给 /items?since=...）
       total_today: number;
       high_score_count: number;
+      unread_high_score_count: number;
+      briefing_headline: string;
+      category_breakdown: DigestCategoryStat[];
+      hot_tags: DigestTagStat[];
       top_items: Item[];
+      fallback_items: Item[];
     }
     ```
+- `POST /api/digest/briefing`
+  - 基于今日高分条目（若今日暂无高分则回退近期高分条目）生成结构化中文 Markdown《今日情报晨报》；配置 `LLM_API_KEY` 时调用模型生成，未配置或上游异常时平滑降级为本地规则综述。
+  - 返回：`{"date": string, "mode": "llm" | "fallback", "content": string, "item_count": number}`
 
 ### 2.5 AI 深度解读、正文抓取、批量重摘与 AI Copilot
 - `POST /api/items/{id}/extract`

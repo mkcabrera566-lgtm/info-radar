@@ -195,3 +195,41 @@ class MuteRuleOut(BaseModel):
     id: int
     keyword: str
     created_at: str
+
+
+class DigestCategoryStat(BaseModel):
+    category: str
+    total: int
+    high_score: int
+
+
+class DigestTagStat(BaseModel):
+    tag: str
+    count: int
+
+
+class DigestBriefingOut(BaseModel):
+    date: str
+    mode: Literal["llm", "fallback"]
+    content: str
+    item_count: int
+
+
+class SourcePackItemOut(BaseModel):
+    name: str
+    type: SourceType
+    category: str
+    config: dict
+    description: str = ""
+    installed: bool = False
+
+
+class SourcePackOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    category: str
+    badge: str = ""
+    total_count: int
+    installed_count: int
+    sources: list[SourcePackItemOut]

@@ -1,5 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
-import { ChevronDown, ChevronRight, FolderDown, Pencil, Plus, Radio, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderDown, Package, Pencil, Plus, Radio, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { api, relativeTime, type DigestToday, type Source, type Topic } from '../api/client'
 import { VIEWS, type View, SourceTypeIcon } from './shared'
 
@@ -11,6 +11,7 @@ type Props = {
   onTopicDelete: (topic: Topic) => void
   onEdit: (source: Source) => void
   onImportExport: () => void
+  onOpenPacks: () => void
   setToast: (message: string) => void
   sources: Source[]
   digest: DigestToday | null
@@ -51,6 +52,7 @@ export default function SourceSidebar({
   setModalOpen,
   onEdit,
   onImportExport,
+  onOpenPacks,
   setToast,
 }: Props) {
   const [topicsExpanded, setTopicsExpanded] = useState(true)
@@ -82,13 +84,13 @@ export default function SourceSidebar({
             >
               <Icon size={16} className={isActive ? 'text-[#0b57d0]' : 'text-[#6c737f]'} />
               <span>{v.name}</span>
-              {v.id === 'today' && digest && (
+              {(v.id === 'briefing' || v.id === 'today') && digest && (
                 <span
                   className={`ml-auto rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
                     isActive ? 'bg-[#0b57d0] text-white' : 'bg-[#e6e9ef] text-[#4a4f59]'
                   }`}
                 >
-                  {digest.high_score_count}
+                  {v.id === 'briefing' ? digest.unread_high_score_count || digest.high_score_count : digest.high_score_count}
                 </span>
               )}
             </button>
@@ -188,6 +190,15 @@ export default function SourceSidebar({
           <span>信息源 ({enabledCount}/{sources.length})</span>
         </button>
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            title="精选订阅源包"
+            aria-label="精选订阅源包"
+            onClick={onOpenPacks}
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#0b57d0] hover:bg-[#e8f0fe]"
+          >
+            <Package size={13} />
+          </button>
           <button
             type="button"
             title="导入 / 导出订阅"

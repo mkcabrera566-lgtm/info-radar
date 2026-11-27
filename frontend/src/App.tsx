@@ -5,11 +5,13 @@ import { VIEWS, type View, PAGE_SIZE, getErrorMessage } from './components/share
 
 import TopicModal from './components/TopicModal'
 import SourceSidebar from './components/SourceSidebar'
+import DailyBriefingView from './components/DailyBriefingView'
 import FeedList from './components/FeedList'
 import ReaderPane from './components/ReaderPane'
 import FilterDrawer from './components/FilterDrawer'
 import SourceModal from './components/SourceModal'
 import SourceImportExportModal from './components/SourceImportExportModal'
+import SourcePacksModal from './components/SourcePacksModal'
 
 export default function App() {
   const [topics, setTopics] = useState<Topic[]>([])
@@ -42,7 +44,7 @@ export default function App() {
   const [digest, setDigest] = useState<DigestToday | null>(null)
   const [items, setItems] = useState<Item[]>([])
   const [total, setTotal] = useState(0)
-  const [view, setView] = useState<View>('all')
+  const [view, setView] = useState<View>('briefing')
   const [category, setCategory] = useState<string>()
   const [sourceId, setSourceId] = useState<number>()
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
@@ -83,6 +85,7 @@ export default function App() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editingSource, setEditingSource] = useState<Source | null>(null)
   const [sourceIoOpen, setSourceIoOpen] = useState(false)
+  const [packsModalOpen, setPacksModalOpen] = useState(false)
   const [pending, setPending] = useState<Set<string>>(new Set())
   const locks = useRef(new Set<string>())
   const [expandedItemId, setExpandedItemId] = useState<number | null>(null)
@@ -124,6 +127,15 @@ export default function App() {
       fields: { ...itemChanges.current.get(id)?.fields, ...fields },
     })
     setItems((previous) => previous.map((item) => item.id === id ? { ...item, ...fields } : item))
+    setDigest((previous) => {
+      if (!previous) return previous
+      const patchList = (list: Item[]) => list.map((item) => item.id === id ? { ...item, ...fields } : item)
+      return {
+        ...previous,
+        top_items: patchList(previous.top_items),
+        fallback_items: patchList(previous.fallback_items),
+      }
+    })
     if (activeItemRef.current?.id === id) {
       selectReader({ ...activeItemRef.current, ...fields })
     }
@@ -231,8 +243,33 @@ export default function App() {
     return () => { active = false }
   }, [topicsRevision, feedbackRevision, topicId])
 
+  const showBriefing =
+    view === 'briefing' &&
+    topicId === undefined &&
+    sourceId === undefined &&
+    !category &&
+    !query &&
+    !tag
+
+  // Auto-select the top briefing item in the right reader when opening the briefing screen.
+  useEffect(() => {
+    if (!showBriefing || !digest) return
+    const candidates = digest.top_items.length > 0 ? digest.top_items : digest.fallback_items
+    const current = activeItemRef.current
+    const matched = current ? candidates.find((item) => item.id === current.id) : undefined
+    if (matched) {
+      selectReader(matched)
+    } else if (!current && candidates[0]) {
+      selectReader(candidates[0])
+    }
+  }, [showBriefing, digest])
+
   // Load items list
   useEffect(() => {
+    if (showBriefing) {
+      setLoading(false)
+      return
+    }
     const scope = JSON.stringify([view, topicId, category, sourceId, query, sortBy, minScore, timeRange, tag, dedup])
     if (listScopeRef.current !== scope) {
       listScopeRef.current = scope
@@ -291,7 +328,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [view, topicId, sourceId, category, query, page, itemsRevision, sortBy, minScore, timeRange, tag, dedup])
+  }, [showBriefing, view, topicId, sourceId, category, query, page, itemsRevision, sortBy, minScore, timeRange, tag, dedup])
 
   const selectedItem = activeItem?.id === selectedItemId ? activeItem : null
 
@@ -349,6 +386,7 @@ export default function App() {
         setUndoItems(previous => [...previous.filter(entry => entry.id !== item.id), item])
       }
       if (flags.is_dismissed !== undefined) refreshContent()
+      else if (showBriefing && flags.is_read !== undefined) setDigestRevision(v => v + 1)
       else if ((view === 'unread' && flags.is_read !== undefined) ||
         (view === 'starred' && flags.is_starred !== undefined)) refreshItems()
     })
@@ -390,7 +428,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (topicModalOpen || modalOpen || sourceIoOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+      if (topicModalOpen || modalOpen || sourceIoOpen || packsModalOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       const target = event.target as HTMLElement | null
       if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')) return
       if (event.key.toLowerCase() === 'x' && selectedItem) { event.preventDefault(); void handleUpdateItem(selectedItem, { is_dismissed: true }); return }
@@ -461,7 +499,20 @@ export default function App() {
         <div className="flex shrink-0 items-center gap-3">
           <button type="button" onClick={() => setFilterOpen(true)} className="rounded-full bg-[#e9eef6] px-4 py-2 text-sm">过滤规则{muteRules.length > 0 && <span className="ml-2 rounded-full bg-[#d3e3fd] px-2">{muteRules.length}</span>}</button>
           {digest && (
-            <div className="hidden items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-[12px] text-[#444746] ring-1 ring-[#e3e7ed] xl:flex">
+            <button
+              type="button"
+              onClick={() => {
+                setView('briefing')
+                setTopicId(undefined)
+                setSourceId(undefined)
+                setCategory(undefined)
+                setSearch('')
+                setTag(undefined)
+                setPage(0)
+              }}
+              title="回到今日情报简报"
+              className="hidden items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-[12px] text-[#444746] ring-1 ring-[#e3e7ed] transition-colors hover:bg-[#f0f5ff] hover:ring-[#c2d7fa] xl:flex"
+            >
               <span className="text-[#5f6368]">{digest.date}</span>
               <span className="text-[#dadce0]">|</span>
               <span>
@@ -471,7 +522,7 @@ export default function App() {
               <span className="text-[#137333]">
                 精选 <strong className="font-semibold">{digest.high_score_count}</strong>
               </span>
-            </div>
+            </button>
           )}
 
           <button
@@ -509,6 +560,7 @@ export default function App() {
           })}
           onEdit={source => { setEditingSource(source); setModalOpen(true) }}
           onImportExport={() => setSourceIoOpen(true)}
+          onOpenPacks={() => setPacksModalOpen(true)}
           setToast={setToast}
           sources={sources}
           digest={digest}
@@ -526,41 +578,80 @@ export default function App() {
           setModalOpen={open => { setEditingSource(null); setModalOpen(open) }}
         />
 
-        {/* Pane 2: Middle Feed Stream */}
-        <FeedList
-          topic={topics.find(topic => topic.id === topicId)} onClearTopic={() => changeFilter(() => setTopicId(undefined))}
-          dedup={dedup} onDedupChange={() => changeFilter(() => setDedup(value => !value))}
-          dedupDisabled={sourceId !== undefined || view === 'starred'}
-          sortBy={sortBy} onSortChange={value => changeFilter(() => setSortBy(value))}
-          minScore={minScore} onScoreChange={value => changeFilter(() => setMinScore(value))}
-          timeRange={timeRange} onTimeChange={value => changeFilter(() => setTimeRange(value))}
-          todayView={view === 'today'} tag={tag} onTagClick={toggleTag} onResetFilters={resetFilters}
-          sources={sources}
-          digest={digest}
-          category={category}
-          pending={pending}
-          refresh={refreshContent}
-          runAction={runAction}
-          setPage={setPage}
-          setCategory={setCategory}
-          setSourceId={setSourceId}
-          enabledCount={enabledCount}
-          selectedItem={selectedItem}
-          handleUpdateItem={handleUpdateItem}
-          handleSelectItem={handleSelectItem}
-          handleRunFetch={handleRunFetch}
-          setToast={setToast}
-          items={items}
-          activeViewName={activeViewName}
-          activeSource={activeSource}
-          loading={loading}
-          total={total}
-          metaError={metaError}
-          error={error}
-          query={query}
-          fetching={fetching}
-          page={page}
-        />
+        {/* Pane 2: Middle Daily Briefing or Feed Stream */}
+        {showBriefing ? (
+          <DailyBriefingView
+            digest={digest}
+            selectedItem={selectedItem}
+            fetching={fetching}
+            pending={pending}
+            enabledCount={enabledCount}
+            onSelectItem={handleSelectItem}
+            onUpdateItem={handleUpdateItem}
+            onRunFetch={handleRunFetch}
+            onOpenPacks={() => setPacksModalOpen(true)}
+            onOpenCategory={(cat) => {
+              setView('all')
+              setCategory(cat)
+              setSourceId(undefined)
+              setTopicId(undefined)
+              setPage(0)
+            }}
+            onOpenTag={(selectedTag) => {
+              setView('all')
+              setTag(selectedTag)
+              setPage(0)
+            }}
+            onOpenAllFeed={() => {
+              setView('all')
+              setPage(0)
+            }}
+            onOpenTodayFeed={() => {
+              setView('today')
+              setPage(0)
+            }}
+            onAskCopilot={(item) => {
+              handleSelectItem(item)
+              openCopilot('item')
+            }}
+            setToast={setToast}
+          />
+        ) : (
+          <FeedList
+            topic={topics.find(topic => topic.id === topicId)} onClearTopic={() => changeFilter(() => setTopicId(undefined))}
+            dedup={dedup} onDedupChange={() => changeFilter(() => setDedup(value => !value))}
+            dedupDisabled={sourceId !== undefined || view === 'starred'}
+            sortBy={sortBy} onSortChange={value => changeFilter(() => setSortBy(value))}
+            minScore={minScore} onScoreChange={value => changeFilter(() => setMinScore(value))}
+            timeRange={timeRange} onTimeChange={value => changeFilter(() => setTimeRange(value))}
+            todayView={view === 'today'} tag={tag} onTagClick={toggleTag} onResetFilters={resetFilters}
+            sources={sources}
+            digest={digest}
+            category={category}
+            pending={pending}
+            refresh={refreshContent}
+            runAction={runAction}
+            setPage={setPage}
+            setCategory={setCategory}
+            setSourceId={setSourceId}
+            enabledCount={enabledCount}
+            selectedItem={selectedItem}
+            handleUpdateItem={handleUpdateItem}
+            handleSelectItem={handleSelectItem}
+            handleRunFetch={handleRunFetch}
+            setToast={setToast}
+            items={items}
+            activeViewName={activeViewName}
+            activeSource={activeSource}
+            loading={loading}
+            total={total}
+            metaError={metaError}
+            error={error}
+            query={query}
+            fetching={fetching}
+            page={page}
+          />
+        )}
 
         {/* Pane 3: Right Reader & AI Summary Panel */}
         <ReaderPane
@@ -627,6 +718,16 @@ export default function App() {
         />
       )}
       {sourceIoOpen && <SourceImportExportModal onClose={() => setSourceIoOpen(false)} onImported={refreshSources} />}
+      {packsModalOpen && (
+        <SourcePacksModal
+          onClose={() => setPacksModalOpen(false)}
+          onInstalled={(message) => {
+            refreshSources()
+            setToast(message)
+          }}
+          onTriggerFetch={() => void handleRunFetch()}
+        />
+      )}
     </div>
   )
 }

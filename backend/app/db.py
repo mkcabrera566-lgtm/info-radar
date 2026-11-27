@@ -13,6 +13,8 @@ from typing import TypeVar
 
 from app.collectors.base import CANONICAL_URL_VERSION, canonicalize_url
 from app.models import (
+    DigestCategoryStat,
+    DigestTagStat,
     FeedbackRuleOut,
     FeedbackScope,
     FeedbackSentiment,
@@ -28,6 +30,7 @@ from app.models import (
     SourceType,
     TopicOut,
 )
+from app.services.briefing import build_briefing_headline
 from app.services.ranking import evaluate_item_ranking
 
 T = TypeVar("T")
@@ -980,15 +983,78 @@ class RadarRepository:
             connection.execute("BEGIN")
             conditions = ["i.fetched_at>=?", "i.is_dismissed=0", "i.is_muted=0"]
             params = [since]
-            cte = ("WITH ranked AS (SELECT i.score, ROW_NUMBER() OVER (PARTITION BY " +
-                   ITEM_GROUP + " ORDER BY " + ITEM_ORDER + ") AS rn" + ITEM_FROM +
-                   " WHERE " + " AND ".join(conditions) + ") ")
+            cte = (
+                "WITH ranked AS (SELECT i.score, i.is_read, i.tags_json, "
+                "s.category AS source_category, ROW_NUMBER() OVER (PARTITION BY " +
+                ITEM_GROUP + " ORDER BY " + ITEM_ORDER + ") AS rn" + ITEM_FROM +
+                " WHERE " + " AND ".join(conditions) + ") "
+            )
             counts = connection.execute(
-                cte + "SELECT COUNT(*), COALESCE(SUM(score>=?),0) FROM ranked WHERE rn=1",
-                [*params, min_score],
+                cte + "SELECT COUNT(*), COALESCE(SUM(score>=?),0), "
+                "COALESCE(SUM(score>=? AND is_read=0),0) FROM ranked WHERE rn=1",
+                [*params, min_score, min_score],
             ).fetchone()
-            top, _ = self._item_page(connection, [*conditions, "i.score>=?"],
-                                     [*params, min_score], ITEM_ORDER, True, False,
-                                     max(0, min(top_limit, 20)), 0)
-            return {"date": date_str, "since_utc": since_utc, "total_today": counts[0],
-                    "high_score_count": counts[1], "top_items": top}
+            category_rows = connection.execute(
+                cte + "SELECT source_category, COUNT(*) AS total, "
+                "COALESCE(SUM(score>=?),0) AS high_score FROM ranked WHERE rn=1 "
+                "GROUP BY source_category ORDER BY high_score DESC, total DESC, source_category ASC",
+                [*params, min_score],
+            ).fetchall()
+            category_breakdown = [
+                DigestCategoryStat(
+                    category=row["source_category"],
+                    total=row["total"],
+                    high_score=row["high_score"],
+                )
+                for row in category_rows
+            ]
+            tag_rows = connection.execute(
+                cte + "SELECT tags_json FROM ranked WHERE rn=1 LIMIT 500",
+                params,
+            ).fetchall()
+            tag_counts: dict[str, int] = {}
+            tag_labels: dict[str, str] = {}
+            for row in tag_rows:
+                for raw_tag in json.loads(row["tags_json"]):
+                    label = str(raw_tag).strip()
+                    if not label:
+                        continue
+                    norm = label.casefold()
+                    tag_labels.setdefault(norm, label)
+                    tag_counts[norm] = tag_counts.get(norm, 0) + 1
+            hot_tags = [
+                DigestTagStat(tag=tag_labels[norm], count=count)
+                for norm, count in sorted(
+                    tag_counts.items(), key=lambda pair: (-pair[1], tag_labels[pair[0]].casefold())
+                )[:8]
+            ]
+            top, _ = self._item_page(
+                connection, [*conditions, "i.score>=?"],
+                [*params, min_score], ITEM_ORDER, True, False,
+                max(0, min(top_limit, 20)), 0,
+            )
+            fallback_items: list[ItemOut] = []
+            if counts[1] == 0:
+                week_since = _utc(
+                    (datetime.fromisoformat(since) - timedelta(days=7)).isoformat()
+                )
+                fallback_items, _ = self._item_page(
+                    connection,
+                    ["i.fetched_at>=?", "i.is_dismissed=0", "i.is_muted=0", "i.score>=?"],
+                    [week_since, min_score], ITEM_ORDER, True, False, 6, 0,
+                )
+            headline = build_briefing_headline(
+                counts[0], counts[1], category_breakdown, hot_tags, len(fallback_items)
+            )
+            return {
+                "date": date_str,
+                "since_utc": since_utc,
+                "total_today": counts[0],
+                "high_score_count": counts[1],
+                "unread_high_score_count": counts[2],
+                "briefing_headline": headline,
+                "category_breakdown": category_breakdown,
+                "hot_tags": hot_tags,
+                "top_items": top,
+                "fallback_items": fallback_items,
+            }

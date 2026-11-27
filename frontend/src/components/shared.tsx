@@ -1,7 +1,8 @@
-import { Inbox, Sparkles, Circle, Star, TrendingUp, GitBranch, Flame, Rss } from 'lucide-react'
+import { Inbox, Sparkles, Circle, Star, TrendingUp, GitBranch, Flame, Rss, Newspaper } from 'lucide-react'
 import type { SourceType } from '../api/client'
 
 export const VIEWS = [
+  { id: 'briefing', name: '今日简报', icon: Newspaper },
   { id: 'all', name: '全部动态', icon: Inbox },
   { id: 'today', name: '今日精选', icon: Sparkles },
   { id: 'unread', name: '未读', icon: Circle },

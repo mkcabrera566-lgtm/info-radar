@@ -53,7 +53,19 @@ export interface Item {
   published_at: string | null; fetched_at: string; is_read: boolean; is_starred: boolean
 }
 export interface DigestToday {
-  date: string; since_utc: string; total_today: number; high_score_count: number; top_items: Item[]
+  date: string; since_utc: string; total_today: number; high_score_count: number
+  unread_high_score_count: number; briefing_headline: string
+  category_breakdown: Array<{ category: string; total: number; high_score: number }>
+  hot_tags: Array<{ tag: string; count: number }>
+  top_items: Item[]; fallback_items: Item[]
+}
+export interface DigestBriefing { date: string; mode: 'llm' | 'fallback'; content: string; item_count: number }
+export interface SourcePackItem {
+  name: string; type: SourceType; category: string; config: Record<string, unknown>; description: string; installed: boolean
+}
+export interface SourcePack {
+  id: string; name: string; description: string; category: string; badge: string
+  total_count: number; installed_count: number; sources: SourcePackItem[]
 }
 export interface FetchRunResult {
   status: 'completed' | 'already_running'; sources_processed: number; new_items: number
@@ -113,6 +125,9 @@ export const api = {
   analyzeItem: (id: number, force = false) => request<Item>(`/items/${id}/analyze`, { method: 'POST', body: JSON.stringify({ force }) }),
   resummarize: (payload: { limit?: number; min_score?: number; category?: string } = {}) => request<{ updated: number; failed: number }>('/items/resummarize', { method: 'POST', body: JSON.stringify(payload) }),
   digest: () => request<DigestToday>('/digest/today'),
+  digestBriefing: () => request<DigestBriefing>('/digest/briefing', { method: 'POST' }),
+  sourcePacks: () => request<SourcePack[]>('/source-packs'),
+  installSourcePack: (packId: string) => request<ImportSourcesResult>(`/source-packs/${encodeURIComponent(packId)}/install`, { method: 'POST' }),
   runFetch: (source_id?: number) => request<FetchRunResult>('/fetch/run', { method: 'POST', body: JSON.stringify(source_id === undefined ? {} : { source_id }) }),
 }
 export function relativeTime(value: string | null): string {

@@ -19,6 +19,9 @@ from app.models import (
     CopilotChatRequest,
     CopilotChatResponse,
     CopilotReference,
+    DigestBriefingOut,
+    DigestCategoryStat,
+    DigestTagStat,
     FeedbackRuleOut,
     FeedbackScope,
     FeedbackSentiment,
@@ -29,9 +32,11 @@ from app.models import (
     MuteRuleOut,
     NoiseMode,
     SourceOut,
+    SourcePackOut,
     SourceType,
     TopicOut,
 )
+from app.services.briefing import generate_daily_briefing
 from app.services.copilot import chat_with_copilot
 from app.services.extractor import ExtractionError, InvalidUrlError, extract_article_content
 from app.services.pipeline import FetchRunResult, run_fetch
@@ -49,6 +54,7 @@ from app.services.source_io import (
     source_dedup_key,
     valid_http_url,
 )
+from app.services.source_packs import get_source_pack_sources, list_source_packs
 
 router = APIRouter(prefix="/api")
 
@@ -200,7 +206,12 @@ class DigestToday(BaseModel):
     since_utc: str
     total_today: int
     high_score_count: int
+    unread_high_score_count: int = 0
+    briefing_headline: str = ""
+    category_breakdown: list[DigestCategoryStat] = Field(default_factory=list)
+    hot_tags: list[DigestTagStat] = Field(default_factory=list)
     top_items: list[ItemOut]
+    fallback_items: list[ItemOut] = Field(default_factory=list)
 
 
 @router.get("/health")
@@ -325,6 +336,19 @@ def download_sources_json(repo: Repository):
 @router.post("/sources/import/json", response_model=ImportSourcesResult)
 def import_sources_json(body: JsonImportRequest, repo: Repository):
     return _import_sources(body.sources, repo)
+
+
+@router.get("/source-packs", response_model=list[SourcePackOut])
+def get_source_packs(repo: Repository):
+    return list_source_packs(repo.list_sources())
+
+
+@router.post("/source-packs/{pack_id}/install", response_model=ImportSourcesResult)
+def install_source_pack(pack_id: str, repo: Repository):
+    sources = get_source_pack_sources(pack_id)
+    if sources is None:
+        raise HTTPException(404, "精选订阅源包不存在")
+    return _import_sources(sources, repo)
 
 
 @router.patch("/sources/{source_id}", response_model=SourceOut)
@@ -533,6 +557,27 @@ def digest_today(repo: Repository):
     midnight = datetime.combine(today, time.min).astimezone(UTC)
     since_utc = midnight.isoformat().replace("+00:00", "Z")
     return repo.get_today_digest(since_utc, today.isoformat(), min_score=7, top_limit=20)
+
+
+@router.post("/digest/briefing", response_model=DigestBriefingOut)
+async def digest_briefing(repo: Repository):
+    today = datetime.now().date()
+    midnight = datetime.combine(today, time.min).astimezone(UTC)
+    since_utc = midnight.isoformat().replace("+00:00", "Z")
+    digest = await asyncio.to_thread(
+        repo.get_today_digest, since_utc, today.isoformat(), min_score=7, top_limit=12
+    )
+    items = digest["top_items"] or digest["fallback_items"]
+    is_fallback_window = not digest["top_items"] and bool(digest["fallback_items"])
+    content, mode = await generate_daily_briefing(
+        digest["date"], items, is_fallback_window=is_fallback_window
+    )
+    return DigestBriefingOut(
+        date=digest["date"],
+        mode=mode,
+        content=content,
+        item_count=len(items),
+    )
 
 
 class MuteRuleCreate(BaseModel):
