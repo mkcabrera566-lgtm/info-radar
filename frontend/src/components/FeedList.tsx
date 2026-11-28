@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   Check,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   EyeOff,
@@ -18,6 +19,9 @@ import { api, relativeTime, type DigestToday, type Item, type ItemSortBy, type S
 import { PAGE_SIZE, scoreBadgeStyle } from './shared'
 
 type Props = {
+  onMarkAllRead: () => Promise<void>
+  markingRead: boolean
+  unreadView: boolean
   topic: Topic | undefined; onClearTopic: () => void
   dedup: boolean; onDedupChange: () => void; dedupDisabled: boolean
   sortBy: ItemSortBy; onSortChange: (value: ItemSortBy) => void
@@ -52,6 +56,7 @@ type Props = {
 }
 
 export default function FeedList({
+  onMarkAllRead, markingRead, unreadView,
   topic, onClearTopic,
   dedup, onDedupChange, dedupDisabled,
   sortBy, onSortChange, minScore, onScoreChange, timeRange, onTimeChange, todayView, tag: activeTag, onTagClick, onResetFilters,
@@ -104,7 +109,7 @@ export default function FeedList({
   return (
     <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-white ring-1 ring-[#e6e8ee] dark:bg-[#161922] dark:ring-[#272c3a]">
       {/* Clean Single-Row Sticky Header */}
-      <div className="relative flex shrink-0 items-center justify-between gap-3 border-b border-[#eff1f5] px-5 py-3 dark:border-[#242938]">
+      <div className="relative flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#eff1f5] px-5 py-3 dark:border-[#242938]">
         <div className="flex min-w-0 items-center gap-2">
           <h1 className="truncate text-[15.5px] font-semibold tracking-[-0.01em] text-[#181a1f] dark:text-[#f3f6fc]">
             {headerTitle}
@@ -165,6 +170,11 @@ export default function FeedList({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button type="button" onClick={() => void onMarkAllRead()}
+            disabled={loading || markingRead || total === 0 || (!unreadView && !items.some(item => !item.is_read))}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs text-[#5f6368] hover:bg-[#f1f3f6] disabled:cursor-not-allowed disabled:opacity-40 dark:text-[#b5bcc9] dark:hover:bg-[#2b3142]">
+            {markingRead ? <LoaderCircle size={15} className="spin" /> : <CheckCheck size={15} />}全部已读
+          </button>
           {/* Segmented Sort Control */}
           <div className="inline-flex rounded-full bg-[#f1f3f6] p-0.5 dark:bg-[#1e222e]" role="group" aria-label="排序方式">
             {([['relevance', '相关'], ['latest', '最新']] as const).map(([value, label]) => (

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { LoaderCircle, Monitor, Moon, Radio, RefreshCw, Search, Sun, X } from 'lucide-react'
+import { Keyboard, LoaderCircle, Monitor, Moon, Radio, RefreshCw, Search, Sun, X } from 'lucide-react'
 import { api, type DigestToday, type CopilotScope, type Item, type ItemQuery, type ItemSortBy, type MuteRule, type Source, type Topic, type FeedbackRule, type FeedbackRuleCreate } from './api/client'
 import { VIEWS, type View, PAGE_SIZE, getErrorMessage } from './components/shared'
 import { useReaderPrefs, useThemePreference, type ThemeMode } from './hooks/usePreferences'
@@ -13,6 +13,8 @@ import FilterDrawer from './components/FilterDrawer'
 import SourceModal from './components/SourceModal'
 import SourceImportExportModal from './components/SourceImportExportModal'
 import SourcePacksModal from './components/SourcePacksModal'
+import CommandPalette, { type Command } from './components/CommandPalette'
+import ShortcutsModal from './components/ShortcutsModal'
 
 export default function App() {
   const [topics, setTopics] = useState<Topic[]>([])
@@ -87,6 +89,15 @@ export default function App() {
   const [editingSource, setEditingSource] = useState<Source | null>(null)
   const [sourceIoOpen, setSourceIoOpen] = useState(false)
   const [packsModalOpen, setPacksModalOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const readerLauncher = useRef<HTMLElement | null>(null)
+  const closeDrawer = () => {
+    setDrawerOpen(false)
+    setFocusMode(false)
+    readerLauncher.current?.focus()
+  }
   const [pending, setPending] = useState<Set<string>>(new Set())
   const locks = useRef(new Set<string>())
   const [theme, setTheme] = useThemePreference()
@@ -268,30 +279,12 @@ export default function App() {
     }
   }, [showBriefing, digest])
 
-  // Load items list
-  useEffect(() => {
-    if (showBriefing) {
-      setLoading(false)
-      return
-    }
-    const scope = JSON.stringify([view, topicId, category, sourceId, query, sortBy, minScore, timeRange, tag, dedup])
-    if (listScopeRef.current !== scope) {
-      listScopeRef.current = scope
-      selectReader(null)
-      setItems([])
-      setExpandedItemId(null)
-    }
-    const version = ++listRequestVersion.current
-    const changesAtStart = itemChangeVersion.current
-    const controller = new AbortController()
+  function currentItemQuery(): ItemQuery {
     const params: ItemQuery = {
       topic_id: topicId, sort_by: sortBy, tag, dedup,
       min_score: view === 'today' ? Math.max(7, minScore) : minScore,
-      source_id: sourceId,
-      category,
-      q: query || undefined,
-      limit: PAGE_SIZE,
-      offset: page * PAGE_SIZE,
+      source_id: sourceId, category, q: query || undefined,
+      limit: PAGE_SIZE, offset: page * PAGE_SIZE,
     }
     const effectiveRange = view === 'today' ? 'today' : timeRange
     if (effectiveRange !== 'all') {
@@ -302,6 +295,27 @@ export default function App() {
     }
     if (view === 'unread') params.is_read = false
     if (view === 'starred') params.is_starred = true
+    return params
+  }
+
+  // Load items list
+  useEffect(() => {
+    if (showBriefing) {
+      setLoading(false)
+      return
+    }
+    const scope = JSON.stringify([view, topicId, category, sourceId, query, sortBy, minScore, timeRange, tag, dedup])
+    if (listScopeRef.current !== scope) {
+      listScopeRef.current = scope
+      setDrawerOpen(false)
+      selectReader(null)
+      setItems([])
+      setExpandedItemId(null)
+    }
+    const version = ++listRequestVersion.current
+    const changesAtStart = itemChangeVersion.current
+    const controller = new AbortController()
+    const params = currentItemQuery()
 
     setLoading(true)
     setError('')
@@ -422,6 +436,8 @@ export default function App() {
     })
 
   const handleSelectItem = (item: Item) => {
+    if (!drawerOpen) readerLauncher.current = document.activeElement as HTMLElement | null
+    setDrawerOpen(window.matchMedia('(max-width: 1023px)').matches)
     pinnedReference.current = items.some(entry => entry.id === item.id) ? null : item.id
     if (item.full_content || item.deep_analysis) onItemUpdated(item)
     selectReader(item)
@@ -441,12 +457,25 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        if (!event.repeat) {
+          setShortcutsOpen(false)
+          setPaletteOpen(open => !open)
+        }
+        return
+      }
+      if (paletteOpen || shortcutsOpen) return
+      if (event.isComposing) return
       if (topicModalOpen || modalOpen || sourceIoOpen || packsModalOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       const target = event.target as HTMLElement | null
+      if (event.key === 'Escape' && drawerOpen) { event.preventDefault(); closeDrawer(); return }
       if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')) return
+      if (event.key === '?' && !document.querySelector('[role="dialog"], [aria-modal="true"]')) { event.preventDefault(); setShortcutsOpen(true); return }
       if (event.key === 'Escape' && focusMode) { event.preventDefault(); setFocusMode(false); return }
       if (event.key.toLowerCase() === 'z' && selectedItem) {
         event.preventDefault()
+        setDrawerOpen(false)
         setPaneMode('reader')
         setFocusMode((v) => !v)
         return
@@ -472,19 +501,76 @@ export default function App() {
   const activeSource = sources.find((s) => s.id === sourceId)
   const enabledCount = sources.filter((s) => s.enabled).length
 
+  const handleMarkAllRead = async () => {
+    if (locks.current.has('mark-read') || total === 0) return
+    if (total > 30 && !window.confirm('将当前筛选范围下的全部未读动态标为已读？')) return
+    const params = currentItemQuery()
+    const visibleItems = [...items]
+    await runAction('mark-read', async () => {
+      let updated = 0
+      try {
+        if (params.is_starred) {
+          // Snapshot the starred scope before writing; the batch contract has
+          // no is_starred field and pages must not shift during collection.
+          const ids: number[] = []
+          let offset = 0
+          while (true) {
+            const result = await api.items({ ...params, dedup: false, limit: 200, offset })
+            ids.push(...result.items.filter(item => !item.is_read && !item.is_dismissed && item.muted_by.length === 0).map(item => item.id))
+            offset += result.items.length
+            if (!result.items.length || offset >= result.total) break
+          }
+          for (let start = 0; start < ids.length; start += 200) {
+            const batch = ids.slice(start, start + 200)
+            updated += (await api.markItemsRead({ item_ids: batch })).updated
+            batch.forEach(id => patchItem(id, { is_read: true }))
+          }
+        } else {
+          const { source_id, category, topic_id, tag, min_score, since, q } = params
+          updated = (await api.markItemsRead({ source_id, category, topic_id, tag, min_score, since, q })).updated
+          visibleItems.forEach(item => patchItem(item.id, { is_read: true }))
+        }
+        setToast(updated ? `已将 ${updated} 条动态标为已读` : '当前范围已无未读动态')
+      } finally {
+        refreshContent()
+      }
+    })
+  }
+
+  const navigate = (next: View = 'all', filter?: { topic?: number; category?: string; source?: number }) => {
+    setFocusMode(false); setDrawerOpen(false); setView(next)
+    setTopicId(filter?.topic); setCategory(filter?.category); setSourceId(filter?.source)
+    setSearch(''); setQuery(''); setTag(undefined); setMinScore(0); setTimeRange('all'); setPage(0)
+  }
+  const commands: Command[] = [
+    ...VIEWS.map((entry, index) => ({ id: `view-${entry.id}`, group: '视图导航', label: entry.name,
+      keywords: ['briefing daily today', 'all feed', 'today highlights', 'unread', 'starred favorites'][index], run: () => navigate(entry.id) })),
+    { id: 'fetch', group: '快捷动作', label: '立即抓取最新信号', keywords: 'fetch refresh sync', run: () => { void handleRunFetch() } },
+    { id: 'packs', group: '快捷动作', label: '精选订阅源包', keywords: 'source packs subscriptions', run: () => setPacksModalOpen(true) },
+    { id: 'filters', group: '快捷动作', label: '过滤规则', keywords: 'filter mute rules', run: () => setFilterOpen(true) },
+    { id: 'new-topic', group: '快捷动作', label: '新建研究专题', keywords: 'new research topic', run: () => { setEditingTopic(null); setTopicModalOpen(true) } },
+    { id: 'new-source', group: '快捷动作', label: '添加信息源', keywords: 'add source rss', run: () => { setEditingSource(null); setModalOpen(true) } },
+    ...([['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']] as const).map(([mode, label]) => ({ id: `theme-${mode}`, group: '快捷动作', label: `切换${label}主题`, keywords: `theme ${mode}`, run: () => setTheme(mode) })),
+    ...(selectedItem ? [{ id: 'focus', group: '快捷动作', label: '专注阅读模式', keywords: 'focus reading zen', run: () => { setDrawerOpen(false); setPaneMode('reader'); setFocusMode(value => !value) } }] : []),
+    { id: 'shortcuts', group: '快捷动作', label: '快捷键速查', keywords: 'keyboard shortcuts help', run: () => setShortcutsOpen(true) },
+    ...topics.map(topic => ({ id: `topic-${topic.id}`, group: '研究专题', label: topic.name, keywords: `topic research ${topic.keywords.join(' ')}`, run: () => navigate('all', { topic: topic.id }) })),
+    ...[...new Set(sources.map(source => source.category))].filter(Boolean).map(category => ({ id: `category-${category}`, group: '领域分类', label: category, keywords: 'category', run: () => navigate('all', { category }) })),
+    ...sources.map(source => ({ id: `source-${source.id}`, group: '信息源', label: source.name, keywords: `source ${source.category} ${source.type}`, run: () => navigate('all', { source: source.id }) })),
+  ]
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f8fafd] text-[#1f1f1f] transition-colors dark:bg-[#0f1117] dark:text-[#eceff4]">
       {/* Google Workspace Style Top Bar */}
-      <header className="flex h-16 shrink-0 items-center justify-between gap-4 px-5">
+      <header className="flex h-16 shrink-0 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5">
         {/* Left Brand */}
         <a
           href="./"
-          className="flex w-[228px] shrink-0 items-center gap-3 rounded-full py-1.5 pr-3 transition-colors hover:bg-[#e9eef6]/60 dark:hover:bg-[#1e222e]"
+          className="flex shrink-0 items-center gap-3 rounded-full py-1.5 transition-colors hover:bg-[#e9eef6]/60 sm:pr-3 lg:w-[228px] dark:hover:bg-[#1e222e]"
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0b57d0] text-white shadow-xs dark:bg-[#2563eb]">
             <Radio size={19} />
           </div>
-          <div className="flex flex-col leading-tight">
+          <div className="hidden flex-col leading-tight lg:flex">
             <span className="text-[18px] font-medium tracking-[-0.02em] text-[#1f1f1f] dark:text-[#f3f6fc]">
               Info Radar
             </span>
@@ -493,11 +579,11 @@ export default function App() {
         </a>
 
         {/* Center Google Pill Search Bar */}
-        <div className="flex max-w-[560px] flex-1 items-center gap-3 rounded-full bg-[#e9eef6] px-4 py-2.5 text-[#444746] transition-all focus-within:bg-white focus-within:shadow-[0_1px_6px_rgba(32,33,36,0.18)] dark:bg-[#1b1f2b] dark:text-[#b5bcc9] dark:focus-within:bg-[#222736] dark:focus-within:ring-1 dark:focus-within:ring-[#3a435c]">
+        <div className="flex min-w-0 max-w-[560px] flex-1 items-center gap-2 rounded-full bg-[#e9eef6] px-3 py-2.5 text-[#444746] transition-all focus-within:bg-white focus-within:shadow-[0_1px_6px_rgba(32,33,36,0.18)] dark:bg-[#1b1f2b] dark:text-[#b5bcc9] dark:focus-within:bg-[#222736] dark:focus-within:ring-1 dark:focus-within:ring-[#3a435c]">
           <Search size={18} className="shrink-0 text-[#5f6368] dark:text-[#8f99ad]" />
           <input
             aria-label="搜索动态"
-            className="w-full bg-transparent text-[14px] text-[#1f1f1f] placeholder-[#5f6368] outline-none dark:text-[#eceff4] dark:placeholder-[#7f889c]"
+            className="min-w-0 w-full bg-transparent text-[14px] text-[#1f1f1f] placeholder-[#5f6368] outline-none dark:text-[#eceff4] dark:placeholder-[#7f889c]"
             placeholder="搜索标题、AI 摘要或关键词…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -512,15 +598,17 @@ export default function App() {
               <X size={15} />
             </button>
           )}
+          <button type="button" aria-label="打开命令面板" title="命令面板 (Ctrl+K / Cmd+K)" onClick={() => setPaletteOpen(true)} className="shrink-0 rounded border border-[#c9d0dd] px-1.5 py-0.5 text-[11px] hover:bg-white/60 dark:border-[#414a60] dark:hover:bg-[#2b3142]">Ctrl K</button>
         </div>
 
         {/* Right Primary Actions */}
         <div className="flex shrink-0 items-center gap-2.5">
+          <button type="button" aria-label="快捷键速查" title="快捷键速查 (?)" onClick={() => setShortcutsOpen(true)} className="rounded-full p-2 text-[#5f6368] hover:bg-[#e9eef6] dark:text-[#b5bcc9] dark:hover:bg-[#2b3142]"><Keyboard size={18} /></button>
           {/* Theme Mode Segmented Control */}
           <div
             role="group"
             aria-label="主题模式"
-            className="inline-flex items-center rounded-full bg-[#e9eef6] p-0.5 dark:bg-[#1b1f2b]"
+            className="hidden items-center rounded-full bg-[#e9eef6] p-0.5 sm:inline-flex dark:bg-[#1b1f2b]"
           >
             {([
               ['light', '浅色模式', Sun],
@@ -548,7 +636,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setFilterOpen(true)}
-            className="rounded-full bg-[#e9eef6] px-3.5 py-2 text-[13px] text-[#1f1f1f] transition-colors hover:bg-[#dfe6f2] dark:bg-[#1b1f2b] dark:text-[#d8dee9] dark:hover:bg-[#242938]"
+            className="hidden rounded-full bg-[#e9eef6] px-3.5 py-2 text-[13px] text-[#1f1f1f] transition-colors hover:bg-[#dfe6f2] md:block dark:bg-[#1b1f2b] dark:text-[#d8dee9] dark:hover:bg-[#242938]"
           >
             过滤规则
             {muteRules.length > 0 && (
@@ -589,14 +677,15 @@ export default function App() {
             type="button"
             disabled={fetching}
             onClick={handleRunFetch}
-            className="inline-flex h-9.5 items-center gap-2 rounded-full bg-[#0b57d0] px-4.5 text-[13px] font-medium text-white shadow-xs transition-all hover:bg-[#0842a0] hover:shadow-md disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#2563eb] dark:hover:bg-[#1d4ed8]"
+            aria-label={fetching ? '正在抓取' : '立即抓取'}
+            className="inline-flex h-9.5 items-center gap-2 rounded-full bg-[#0b57d0] px-3 text-[13px] font-medium text-white shadow-xs transition-all hover:bg-[#0842a0] hover:shadow-md disabled:cursor-not-allowed disabled:opacity-60 sm:px-4.5 dark:bg-[#2563eb] dark:hover:bg-[#1d4ed8]"
           >
             {fetching ? (
               <LoaderCircle size={15} className="spin" />
             ) : (
               <RefreshCw size={14} />
             )}
-            <span>{fetching ? '正在抓取…' : '立即抓取'}</span>
+            <span className="hidden sm:inline">{fetching ? '正在抓取…' : '立即抓取'}</span>
           </button>
         </div>
       </header>
@@ -605,6 +694,7 @@ export default function App() {
       <div className="flex min-h-0 flex-1 gap-3 px-4 pb-4">
         {/* Pane 1: Left Navigation & Sources Rail */}
         {!focusMode && (
+        <div className="hidden min-h-0 md:flex">
         <SourceSidebar
           onSourceDeleted={id => {
             refreshSources(); setFeedbackRevision(v => v + 1)
@@ -638,6 +728,7 @@ export default function App() {
           setView={setView}
           setModalOpen={open => { setEditingSource(null); setModalOpen(open) }}
         />
+        </div>
         )}
 
         {/* Pane 2: Middle Daily Briefing or Feed Stream */}
@@ -680,6 +771,7 @@ export default function App() {
           />
         ) : (
           <FeedList
+            onMarkAllRead={handleMarkAllRead} markingRead={pending.has('mark-read')} unreadView={view === 'unread'}
             topic={topics.find(topic => topic.id === topicId)} onClearTopic={() => changeFilter(() => setTopicId(undefined))}
             dedup={dedup} onDedupChange={() => changeFilter(() => setDedup(value => !value))}
             dedupDisabled={sourceId !== undefined || view === 'starred'}
@@ -717,11 +809,14 @@ export default function App() {
 
         {/* Pane 3: Right Reader & AI Summary Panel */}
         <ReaderPane
+          drawerOpen={drawerOpen && selectedItem !== null}
+          onCloseDrawer={closeDrawer}
           readerPrefs={readerPrefs}
           onReaderPrefsChange={setReaderPrefs}
           onResetReaderPrefs={resetReaderPrefs}
           focusMode={focusMode}
           onToggleFocusMode={() => {
+            setDrawerOpen(false)
             setPaneMode('reader')
             setFocusMode((v) => !v)
           }}
@@ -766,6 +861,8 @@ export default function App() {
       {undoItems.length > 0 && <div className="fixed bottom-20 left-1/2 z-[60] flex max-h-64 -translate-x-1/2 flex-col gap-2 overflow-y-auto" aria-live="polite">{undoItems.map(item => <div key={item.id} className="flex items-center gap-3 rounded-2xl bg-[#303134] px-5 py-3 text-sm text-white"><span className="max-w-64 truncate">已隐藏该内容：{item.title}</span><button disabled={pending.has(`item-${item.id}`)} className="text-[#a8c7fa]" onClick={() => void runAction(`item-${item.id}`, async () => { await api.updateItem(item.id, { is_dismissed: false }); setUndoItems(previous => previous.filter(entry => entry.id !== item.id)); refreshContent() })}>撤销</button><button aria-label="关闭隐藏提示" onClick={() => setUndoItems(previous => previous.filter(entry => entry.id !== item.id))}><X size={14} /></button></div>)}</div>}
       {undoFeedback.length > 0 && <div role="status" className="fixed bottom-36 left-1/2 z-[60] flex max-h-48 -translate-x-1/2 flex-col gap-2 overflow-y-auto">{undoFeedback.map(rule => <div key={rule.id} className="flex items-center gap-3 rounded-2xl bg-[#303134] px-5 py-3 text-sm text-white"><span>已{rule.sentiment === 'boost' ? '提权' : '降权'} {rule.target_type === 'source' ? sources.find(source => String(source.id) === rule.target_value)?.name ?? rule.target_value : rule.target_value}</span><button className="text-[#a8c7fa]" disabled={pending.has(`feedback-${rule.id}`)} onClick={() => void revokeFeedback(rule.id)}>撤销</button><button aria-label="关闭反馈提示" onClick={() => setUndoFeedback(previous => previous.filter(entry => entry.id !== rule.id))}><X size={14} /></button></div>)}</div>}
       {topicModalOpen && <TopicModal topic={editingTopic} sources={sources} onClose={closeTopic} onSaved={() => { closeTopic(); refreshTopics(); setToast('研究专题已保存') }} />}
+      {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {/* Material 3 Snackbar Toast */}
       {toast && (
         <div

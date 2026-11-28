@@ -845,7 +845,43 @@ class RadarRepository:
                 return ((date, item.effective_score, item.id) if sort_by == "latest" else
                         (item.effective_score, date, item.id))
             ranked.sort(key=ranking_key, reverse=True)
-            return ranked[max(0, offset):max(0, offset) + max(0, min(limit, 200))], len(ranked)
+            start = max(0, offset)
+            end = None if limit == -1 else start + max(0, min(limit, 200))
+            return ranked[start:end], len(ranked)
+
+    def mark_items_read(
+        self, *, item_ids: list[int] | None = None, source_id: int | None = None,
+        category: str | None = None, topic_id: int | None = None, tag: str | None = None,
+        min_score: int = 0, since: str | None = None, q: str | None = None,
+    ) -> int:
+        if item_ids is None:
+            # Resolve the whole scope before taking the short write lock. Disabling
+            # folding also clears unread copies behind a deduplicated representative.
+            items, _ = self.list_items(
+                source_id=source_id, category=category, topic_id=topic_id, tag=tag,
+                min_score=min_score, since=since, q=q, dedup=False,
+                noise_mode="active", is_read=False, limit=-1,
+            )
+            item_ids = [item.id for item in items]
+            active_only = True
+        else:
+            active_only = False
+        ids = list(dict.fromkeys(item_ids))
+        if not ids:
+            return 0
+
+        def update(connection):
+            updated = 0
+            for start in range(0, len(ids), 400):
+                batch = ids[start:start + 400]
+                placeholders = ",".join("?" for _ in batch)
+                updated += connection.execute(
+                    f"UPDATE items SET is_read=1 WHERE id IN ({placeholders}) AND is_read=0"
+                    + (" AND is_dismissed=0 AND is_muted=0" if active_only else ""), batch,
+                ).rowcount
+            return updated
+
+        return self._write(update)
 
     def _item_page(self, connection, conditions, params, order, fold, include_content, limit, offset):
         where = " WHERE " + " AND ".join(conditions)

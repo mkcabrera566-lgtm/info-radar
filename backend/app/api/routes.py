@@ -415,6 +415,27 @@ def _list_item_page(repo, topic_id, source_id, category, min_score, is_read, is_
     return ItemPage(items=items, total=total)
 
 
+class MarkReadRequest(BaseModel):
+    item_ids: list[Annotated[int, Field(gt=0)]] | None = Field(default=None, max_length=200)
+    source_id: int | None = None
+    category: str | None = None
+    topic_id: int | None = Field(default=None, gt=0)
+    tag: str | None = None
+    min_score: int = Field(default=0, ge=0, le=10)
+    since: AwareDatetime | None = None
+    q: str | None = None
+
+
+@router.post("/items/mark-read")
+def mark_items_read(body: MarkReadRequest, repo: Repository):
+    fields = body.model_dump()
+    fields["since"] = body.since.astimezone(UTC).isoformat() if body.since else None
+    try:
+        return {"updated": repo.mark_items_read(**fields)}
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
 class ExtractRequest(BaseModel):
     force: bool = False
 

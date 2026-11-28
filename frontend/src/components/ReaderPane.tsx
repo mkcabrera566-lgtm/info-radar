@@ -41,6 +41,8 @@ import CopilotPanel from './CopilotPanel'
 import MarkdownView from './MarkdownView'
 
 type Props = {
+  drawerOpen: boolean
+  onCloseDrawer: () => void
   topicId: number | undefined
   onFeedback: (body: FeedbackRuleCreate) => Promise<void>
   tag: string | undefined
@@ -81,6 +83,7 @@ type Props = {
 }
 
 export default function ReaderPane({
+  drawerOpen, onCloseDrawer,
   topicId,
   onFeedback,
   tag: activeTag,
@@ -128,6 +131,12 @@ export default function ReaderPane({
   const feedbackRef = useRef<HTMLDivElement>(null)
   const typoRef = useRef<HTMLDivElement>(null)
   const referenceVersion = useRef(0)
+  const backButton = useRef<HTMLButtonElement>(null)
+  const drawer = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (drawerOpen && window.matchMedia('(max-width: 1023px)').matches) backButton.current?.focus()
+  }, [drawerOpen])
 
   useEffect(() => {
     setFeedbackScope(topicId ? 'topic' : 'global')
@@ -168,15 +177,29 @@ export default function ReaderPane({
 
   return (
     <aside
+      ref={drawer}
       style={readerVars}
+      onKeyDown={event => {
+        if (!drawerOpen || !window.matchMedia('(max-width: 1023px)').matches || event.key !== 'Tab') return
+        const controls = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, textarea, select, a[href], [tabindex="0"]') ?? [])
+          .filter(element => element.offsetParent !== null)
+        const first = controls[0], last = controls[controls.length - 1]
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+      }}
       className={
-        focusMode
+        drawerOpen
+          ? 'fixed inset-0 z-50 flex min-w-0 flex-col overflow-hidden bg-white dark:bg-[#161922] lg:static lg:z-auto lg:min-w-[380px] lg:w-[44%] lg:max-w-[580px] lg:rounded-[20px] lg:ring-1 lg:ring-[#e6e8ee] lg:dark:ring-[#272c3a]'
+          : focusMode
           ? 'mx-auto flex w-full max-w-[960px] flex-1 flex-col overflow-hidden rounded-[22px] bg-white ring-1 ring-[#e6e8ee] transition-all dark:bg-[#161922] dark:ring-[#272c3a]'
           : `hidden min-w-[380px] flex-col overflow-hidden rounded-[20px] bg-white ring-1 ring-[#e6e8ee] transition-[width] duration-200 dark:bg-[#161922] dark:ring-[#272c3a] lg:flex ${
               isExpanded ? 'w-[66%] max-w-[920px]' : 'w-[44%] max-w-[580px]'
             }`
       }
     >
+      <div className="shrink-0 border-b border-[#eff1f5] p-2 dark:border-[#242938] lg:hidden">
+        <button ref={backButton} type="button" onClick={onCloseDrawer} className="inline-flex items-center gap-2 rounded-full px-3 py-2 text-sm hover:bg-[#f1f3f6] dark:hover:bg-[#2b3142]"><ArrowLeft size={16} />返回列表</button>
+      </div>
       {/* Unified Top Mode & Action Bar */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#eff1f5] px-4 py-2.5 dark:border-[#242938]">
         <div className="flex items-center gap-2">

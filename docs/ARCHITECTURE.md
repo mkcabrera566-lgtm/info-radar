@@ -169,6 +169,10 @@ interface ImportSourcesResult {
 - `PATCH /api/items/{id}`
   - 请求体：`{"is_read"?: boolean, "is_starred"?: boolean, "is_dismissed"?: boolean}`（隐藏不删除条目，也不联动 `is_read` 或 `is_starred`）
   - 返回：`Item`
+- `POST /api/items/mark-read`
+  - 请求体（均可选）：`{"item_ids"?: number[], "source_id"?: number, "category"?: string, "topic_id"?: number, "tag"?: string, "min_score"?: number, "since"?: string, "q"?: string}`
+  - 行为：批量将符合条件的未读条目（未提供 `item_ids` 时仅限 `is_dismissed=0 AND is_muted=0` 的活跃未读条目）标记为 `is_read=1`；`topic_id` 不存在返回 `404`；幂等（重复调用返回 `updated: 0`）。
+  - 返回：`{"updated": number}`
 
 `Item` 响应类型（严格可空性）：
 ```ts

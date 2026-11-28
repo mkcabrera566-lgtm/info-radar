@@ -80,6 +80,11 @@ export interface ItemQuery {
   category?: string; source_id?: number; min_score?: number; is_read?: boolean; is_starred?: boolean
   since?: string; q?: string; limit?: number; offset?: number
 }
+export interface MarkReadRequest {
+  item_ids?: number[] | null
+  source_id?: number; category?: string; topic_id?: number; tag?: string
+  min_score?: number; since?: string; q?: string
+}
 export interface SourceCreate { category?: string; name: string; type: SourceType; config: Record<string, unknown>; enabled?: boolean }
 const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api').replace(/\/$/, '')
 async function request<T>(path: string, init?: RequestInit, text = false): Promise<T> {
@@ -91,6 +96,7 @@ async function request<T>(path: string, init?: RequestInit, text = false): Promi
   return (text ? response.text() : response.json()) as Promise<T>
 }
 export const api = {
+  markItemsRead: (body: MarkReadRequest = {}) => request<{ updated: number }>('/items/mark-read', { method: 'POST', body: JSON.stringify(body) }),
   topics: () => request<Topic[]>('/topics'),
   createTopic: (body: TopicCreate) => request<Topic>('/topics', { method: 'POST', body: JSON.stringify(body) }),
   updateTopic: (id: number, body: Partial<TopicCreate>) => request<Topic>(`/topics/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
