@@ -31,9 +31,9 @@ export default function TopicModal({ topic, sources, onClose, onSaved }: Props) 
     return () => { window.removeEventListener('keydown', key); previous?.focus() }
   }, [onClose])
   const split = (value: string) => value.split(/[,，\n]/).map(word => word.trim()).filter(Boolean)
-  const field = 'w-full rounded-xl border border-[#c4c7c5] bg-white px-3 py-2 text-sm'
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
-    <div ref={panel} role="dialog" aria-modal="true" aria-label={topic ? '编辑研究专题' : '新建研究专题'} onClick={event => event.stopPropagation()} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl bg-[#f8fafd] p-6 shadow-xl">
+  const field = 'w-full rounded-xl border border-[#c4c7c5] bg-white px-3 py-2 text-sm dark:border-[#323a50] dark:bg-[#131620] dark:text-[#eceff4]'
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 dark:bg-black/60" onClick={onClose}>
+    <div ref={panel} role="dialog" aria-modal="true" aria-label={topic ? '编辑研究专题' : '新建研究专题'} onClick={event => event.stopPropagation()} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl bg-[#f8fafd] p-6 text-[#181a1f] shadow-xl dark:border dark:border-[#272c3a] dark:bg-[#161922] dark:text-[#eceff4]">
       <div className="mb-5 flex items-center justify-between"><h2 className="text-xl">{topic ? '编辑研究专题' : '新建研究专题'}</h2><button aria-label="关闭专题弹窗" onClick={onClose}><X size={20} /></button></div>
       <form className="space-y-4" onSubmit={async event => {
         event.preventDefault()

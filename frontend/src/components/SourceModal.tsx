@@ -81,11 +81,11 @@ export default function SourceModal({
         e.preventDefault()
         if (!saving) onClose()
       }}
-      className="m3-dialog m-auto w-[440px] max-w-[calc(100vw-32px)] rounded-[28px] border-0 bg-white p-7 text-[#1f1f1f] shadow-2xl"
+      className="m3-dialog m-auto w-[440px] max-w-[calc(100vw-32px)] rounded-[28px] border-0 bg-white p-7 text-[#1f1f1f] shadow-2xl dark:bg-[#161922] dark:text-[#eceff4]"
     >
       <form onSubmit={handleSubmit}>
         <div className="flex items-center justify-between">
-          <h2 id="modal-title" className="text-[20px] font-medium text-[#1f1f1f]">
+          <h2 id="modal-title" className="text-[20px] font-medium text-[#1f1f1f] dark:text-[#f3f6fc]">
             {source ? '编辑信息源' : '添加信息源'}
           </h2>
           <button
@@ -93,17 +93,17 @@ export default function SourceModal({
             aria-label="关闭"
             disabled={saving}
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#5f6368] hover:bg-[#f0f4f9]"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[#5f6368] hover:bg-[#f0f4f9] dark:text-[#8f99ad] dark:hover:bg-[#242938]"
           >
             <X size={18} />
           </button>
         </div>
-        <p className="mt-1 text-[13px] text-[#5f6368]">
+        <p className="mt-1 text-[13px] text-[#5f6368] dark:text-[#8f99ad]">
           支持 RSS 订阅、GitHub Releases、GitHub 热门项目与 Hacker News。
         </p>
 
         <div className="mt-5 flex flex-col gap-4">
-          <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746]">
+          <label className="flex flex-col gap-1.5 text-[12.5px] font-medium text-[#444746] dark:text-[#b5bcc9]">
             名称
             <input
               autoFocus
@@ -112,7 +112,7 @@ export default function SourceModal({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：阮一峰科技周刊"
-              className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15"
+              className="rounded-xl border border-[#dadce0] bg-white px-3.5 py-2.5 text-[14px] text-[#1f1f1f] outline-none transition-colors focus:border-[#0b57d0] focus:ring-2 focus:ring-[#0b57d0]/15 dark:border-[#323a50] dark:bg-[#131620] dark:text-[#eceff4]"
             />
           </label>
 

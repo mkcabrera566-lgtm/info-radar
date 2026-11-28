@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { LoaderCircle, Radio, RefreshCw, Search, X } from 'lucide-react'
+import { LoaderCircle, Monitor, Moon, Radio, RefreshCw, Search, Sun, X } from 'lucide-react'
 import { api, type DigestToday, type CopilotScope, type Item, type ItemQuery, type ItemSortBy, type MuteRule, type Source, type Topic, type FeedbackRule, type FeedbackRuleCreate } from './api/client'
 import { VIEWS, type View, PAGE_SIZE, getErrorMessage } from './components/shared'
+import { useReaderPrefs, useThemePreference, type ThemeMode } from './hooks/usePreferences'
 
 import TopicModal from './components/TopicModal'
 import SourceSidebar from './components/SourceSidebar'
@@ -88,6 +89,9 @@ export default function App() {
   const [packsModalOpen, setPacksModalOpen] = useState(false)
   const [pending, setPending] = useState<Set<string>>(new Set())
   const locks = useRef(new Set<string>())
+  const [theme, setTheme] = useThemePreference()
+  const { prefs: readerPrefs, setPrefs: setReaderPrefs, resetPrefs: resetReaderPrefs } = useReaderPrefs()
+  const [focusMode, setFocusMode] = useState(false)
   const [expandedItemId, setExpandedItemId] = useState<number | null>(null)
   const [paneMode, setPaneMode] = useState<'reader' | 'copilot'>('reader')
   const [copilotScope, setCopilotScope] = useState<CopilotScope>('feed')
@@ -331,6 +335,15 @@ export default function App() {
   }, [showBriefing, view, topicId, sourceId, category, query, page, itemsRevision, sortBy, minScore, timeRange, tag, dedup])
 
   const selectedItem = activeItem?.id === selectedItemId ? activeItem : null
+  const briefingCandidates = digest
+    ? (digest.top_items.length > 0 ? digest.top_items.slice(0, 10) : digest.fallback_items)
+    : []
+  const navItems = showBriefing ? briefingCandidates : items
+  const navIndex = selectedItem ? navItems.findIndex((item) => item.id === selectedItem.id) : -1
+
+  useEffect(() => {
+    if (!selectedItem && focusMode) setFocusMode(false)
+  }, [selectedItem, focusMode])
 
   async function runAction(key: string, work: () => Promise<void>) {
     if (locks.current.has(key)) return
@@ -431,6 +444,13 @@ export default function App() {
       if (topicModalOpen || modalOpen || sourceIoOpen || packsModalOpen || filterOpen || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       const target = event.target as HTMLElement | null
       if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')) return
+      if (event.key === 'Escape' && focusMode) { event.preventDefault(); setFocusMode(false); return }
+      if (event.key.toLowerCase() === 'z' && selectedItem) {
+        event.preventDefault()
+        setPaneMode('reader')
+        setFocusMode((v) => !v)
+        return
+      }
       if (event.key.toLowerCase() === 'x' && selectedItem) { event.preventDefault(); void handleUpdateItem(selectedItem, { is_dismissed: true }); return }
       if (event.key.toLowerCase() === 'c') { event.preventDefault(); openCopilot(); return }
       if (event.key.toLowerCase() === 'f' && selectedItem) {
@@ -439,9 +459,8 @@ export default function App() {
         else void handleExtractItem(selectedItem)
         return
       }
-      const index = items.findIndex((item) => item.id === selectedItem?.id)
-      if (event.key.toLowerCase() === 'j' && index < items.length - 1) handleSelectItem(items[index + 1])
-      if (event.key.toLowerCase() === 'k' && index > 0) handleSelectItem(items[index - 1])
+      if (event.key.toLowerCase() === 'j' && navIndex >= 0 && navIndex < navItems.length - 1) handleSelectItem(navItems[navIndex + 1])
+      if (event.key.toLowerCase() === 'k' && navIndex > 0) handleSelectItem(navItems[navIndex - 1])
       if (event.key.toLowerCase() === 's' && selectedItem) { event.preventDefault(); void handleUpdateItem(selectedItem, { is_starred: !selectedItem.is_starred }) }
       if (event.key.toLowerCase() === 'o' && selectedItem && /^https?:\/\//i.test(selectedItem.url)) window.open(selectedItem.url, '_blank', 'noopener,noreferrer')
     }
@@ -454,31 +473,31 @@ export default function App() {
   const enabledCount = sources.filter((s) => s.enabled).length
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#f8fafd] text-[#1f1f1f]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#f8fafd] text-[#1f1f1f] transition-colors dark:bg-[#0f1117] dark:text-[#eceff4]">
       {/* Google Workspace Style Top Bar */}
       <header className="flex h-16 shrink-0 items-center justify-between gap-4 px-5">
         {/* Left Brand */}
         <a
           href="./"
-          className="flex w-[228px] shrink-0 items-center gap-3 rounded-full py-1.5 pr-3 transition-colors hover:bg-[#e9eef6]/60"
+          className="flex w-[228px] shrink-0 items-center gap-3 rounded-full py-1.5 pr-3 transition-colors hover:bg-[#e9eef6]/60 dark:hover:bg-[#1e222e]"
         >
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0b57d0] text-white shadow-xs">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0b57d0] text-white shadow-xs dark:bg-[#2563eb]">
             <Radio size={19} />
           </div>
           <div className="flex flex-col leading-tight">
-            <span className="text-[18px] font-medium tracking-[-0.02em] text-[#1f1f1f]">
+            <span className="text-[18px] font-medium tracking-[-0.02em] text-[#1f1f1f] dark:text-[#f3f6fc]">
               Info Radar
             </span>
-            <span className="text-[11px] text-[#5f6368]">个人信息雷达</span>
+            <span className="text-[11px] text-[#5f6368] dark:text-[#8f99ad]">个人信息雷达</span>
           </div>
         </a>
 
         {/* Center Google Pill Search Bar */}
-        <div className="flex max-w-[580px] flex-1 items-center gap-3 rounded-full bg-[#e9eef6] px-4 py-2.5 text-[#444746] transition-all focus-within:bg-white focus-within:shadow-[0_1px_6px_rgba(32,33,36,0.18)]">
-          <Search size={18} className="shrink-0 text-[#5f6368]" />
+        <div className="flex max-w-[560px] flex-1 items-center gap-3 rounded-full bg-[#e9eef6] px-4 py-2.5 text-[#444746] transition-all focus-within:bg-white focus-within:shadow-[0_1px_6px_rgba(32,33,36,0.18)] dark:bg-[#1b1f2b] dark:text-[#b5bcc9] dark:focus-within:bg-[#222736] dark:focus-within:ring-1 dark:focus-within:ring-[#3a435c]">
+          <Search size={18} className="shrink-0 text-[#5f6368] dark:text-[#8f99ad]" />
           <input
             aria-label="搜索动态"
-            className="w-full bg-transparent text-[14px] text-[#1f1f1f] placeholder-[#5f6368] outline-none"
+            className="w-full bg-transparent text-[14px] text-[#1f1f1f] placeholder-[#5f6368] outline-none dark:text-[#eceff4] dark:placeholder-[#7f889c]"
             placeholder="搜索标题、AI 摘要或关键词…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -488,7 +507,7 @@ export default function App() {
               type="button"
               aria-label="清空搜索"
               onClick={() => setSearch('')}
-              className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-[#e3e7ed]"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#5f6368] hover:bg-[#e3e7ed] dark:text-[#8f99ad] dark:hover:bg-[#2e3548]"
             >
               <X size={15} />
             </button>
@@ -496,12 +515,53 @@ export default function App() {
         </div>
 
         {/* Right Primary Actions */}
-        <div className="flex shrink-0 items-center gap-3">
-          <button type="button" onClick={() => setFilterOpen(true)} className="rounded-full bg-[#e9eef6] px-4 py-2 text-sm">过滤规则{muteRules.length > 0 && <span className="ml-2 rounded-full bg-[#d3e3fd] px-2">{muteRules.length}</span>}</button>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {/* Theme Mode Segmented Control */}
+          <div
+            role="group"
+            aria-label="主题模式"
+            className="inline-flex items-center rounded-full bg-[#e9eef6] p-0.5 dark:bg-[#1b1f2b]"
+          >
+            {([
+              ['light', '浅色模式', Sun],
+              ['dark', '深色模式', Moon],
+              ['system', '跟随系统', Monitor],
+            ] as const satisfies ReadonlyArray<readonly [ThemeMode, string, typeof Sun]>).map(([mode, label, Icon]) => (
+              <button
+                key={mode}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={theme === mode}
+                onClick={() => setTheme(mode)}
+                className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                  theme === mode
+                    ? 'bg-white text-[#0b57d0] shadow-2xs dark:bg-[#2b3142] dark:text-[#9ec5fe]'
+                    : 'text-[#5f6368] hover:text-[#181a1f] dark:text-[#8f99ad] dark:hover:text-[#eceff4]'
+                }`}
+              >
+                <Icon size={14} />
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setFilterOpen(true)}
+            className="rounded-full bg-[#e9eef6] px-3.5 py-2 text-[13px] text-[#1f1f1f] transition-colors hover:bg-[#dfe6f2] dark:bg-[#1b1f2b] dark:text-[#d8dee9] dark:hover:bg-[#242938]"
+          >
+            过滤规则
+            {muteRules.length > 0 && (
+              <span className="ml-1.5 rounded-full bg-[#d3e3fd] px-2 text-[11.5px] font-medium text-[#0842a0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]">
+                {muteRules.length}
+              </span>
+            )}
+          </button>
           {digest && (
             <button
               type="button"
               onClick={() => {
+                setFocusMode(false)
                 setView('briefing')
                 setTopicId(undefined)
                 setSourceId(undefined)
@@ -511,15 +571,15 @@ export default function App() {
                 setPage(0)
               }}
               title="回到今日情报简报"
-              className="hidden items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-[12px] text-[#444746] ring-1 ring-[#e3e7ed] transition-colors hover:bg-[#f0f5ff] hover:ring-[#c2d7fa] xl:flex"
+              className="hidden items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-[12px] text-[#444746] ring-1 ring-[#e3e7ed] transition-colors hover:bg-[#f0f5ff] hover:ring-[#c2d7fa] dark:bg-[#161922] dark:text-[#b5bcc9] dark:ring-[#272c3a] dark:hover:bg-[#1e2433] xl:flex"
             >
-              <span className="text-[#5f6368]">{digest.date}</span>
-              <span className="text-[#dadce0]">|</span>
+              <span className="text-[#5f6368] dark:text-[#8f99ad]">{digest.date}</span>
+              <span className="text-[#dadce0] dark:text-[#343b4e]">|</span>
               <span>
-                今日 <strong className="font-semibold text-[#1f1f1f]">{digest.total_today}</strong>
+                今日 <strong className="font-semibold text-[#1f1f1f] dark:text-[#f3f6fc]">{digest.total_today}</strong>
               </span>
-              <span className="text-[#dadce0]">·</span>
-              <span className="text-[#137333]">
+              <span className="text-[#dadce0] dark:text-[#343b4e]">·</span>
+              <span className="text-[#137333] dark:text-[#6dd58c]">
                 精选 <strong className="font-semibold">{digest.high_score_count}</strong>
               </span>
             </button>
@@ -529,21 +589,22 @@ export default function App() {
             type="button"
             disabled={fetching}
             onClick={handleRunFetch}
-            className="inline-flex h-10 items-center gap-2 rounded-full bg-[#0b57d0] px-5 text-[13px] font-medium text-white shadow-xs transition-all hover:bg-[#0842a0] hover:shadow-md disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-9.5 items-center gap-2 rounded-full bg-[#0b57d0] px-4.5 text-[13px] font-medium text-white shadow-xs transition-all hover:bg-[#0842a0] hover:shadow-md disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#2563eb] dark:hover:bg-[#1d4ed8]"
           >
             {fetching ? (
-              <LoaderCircle size={16} className="spin" />
+              <LoaderCircle size={15} className="spin" />
             ) : (
-              <RefreshCw size={15} />
+              <RefreshCw size={14} />
             )}
             <span>{fetching ? '正在抓取…' : '立即抓取'}</span>
           </button>
         </div>
       </header>
 
-      {/* 3-Pane Workspace */}
+      {/* 3-Pane Workspace (or Centered Focus Mode) */}
       <div className="flex min-h-0 flex-1 gap-3 px-4 pb-4">
         {/* Pane 1: Left Navigation & Sources Rail */}
+        {!focusMode && (
         <SourceSidebar
           onSourceDeleted={id => {
             refreshSources(); setFeedbackRevision(v => v + 1)
@@ -577,9 +638,10 @@ export default function App() {
           setView={setView}
           setModalOpen={open => { setEditingSource(null); setModalOpen(open) }}
         />
+        )}
 
         {/* Pane 2: Middle Daily Briefing or Feed Stream */}
-        {showBriefing ? (
+        {!focusMode && (showBriefing ? (
           <DailyBriefingView
             digest={digest}
             selectedItem={selectedItem}
@@ -651,10 +713,26 @@ export default function App() {
             fetching={fetching}
             page={page}
           />
-        )}
+        ))}
 
         {/* Pane 3: Right Reader & AI Summary Panel */}
         <ReaderPane
+          readerPrefs={readerPrefs}
+          onReaderPrefsChange={setReaderPrefs}
+          onResetReaderPrefs={resetReaderPrefs}
+          focusMode={focusMode}
+          onToggleFocusMode={() => {
+            setPaneMode('reader')
+            setFocusMode((v) => !v)
+          }}
+          hasPrev={navIndex > 0}
+          hasNext={navIndex >= 0 && navIndex < navItems.length - 1}
+          onNavigatePrev={() => {
+            if (navIndex > 0) handleSelectItem(navItems[navIndex - 1])
+          }}
+          onNavigateNext={() => {
+            if (navIndex >= 0 && navIndex < navItems.length - 1) handleSelectItem(navItems[navIndex + 1])
+          }}
           topicId={topicId} onFeedback={createFeedback}
           tag={tag} onTagClick={toggleTag}
           onMuteTag={onMuteTag}

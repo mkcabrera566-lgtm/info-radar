@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   --bg-canvas: #f5f6f8;
@@ -15,12 +16,32 @@
   --text-secondary: #4a4f59;
   --text-muted: #6c737f;
   --border-subtle: #e6e8ee;
+  --reader-font-size: 15.5px;
+  --reader-line-height: 1.85;
+  --reader-font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text-primary);
   background: var(--bg-canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+
+.dark {
+  --bg-canvas: #0f1117;
+  --bg-surface: #161922;
+  --bg-surface-subtle: #1e222e;
+  --bg-search: #1b1f2b;
+  --bg-pill-active: #1d2d4a;
+  --text-pill-active: #9ec5fe;
+  --bg-fab: #2563eb;
+  --text-fab: #ffffff;
+  --primary: #6ea8fe;
+  --primary-hover: #9ec5fe;
+  --text-primary: #eceff4;
+  --text-secondary: #b5bcc9;
+  --text-muted: #848d9f;
+  --border-subtle: #272c3a;
 }
 
 * {
@@ -45,6 +66,10 @@ body,
   scrollbar-color: #d0d5dd transparent;
 }
 
+.dark .pane-scroll:hover {
+  scrollbar-color: #363d4f transparent;
+}
+
 .pane-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -63,8 +88,16 @@ body,
   background: #d0d5dd;
 }
 
+.dark .pane-scroll:hover::-webkit-scrollbar-thumb {
+  background: #363d4f;
+}
+
 .pane-scroll::-webkit-scrollbar-thumb:hover {
   background: #98a2b3;
+}
+
+.dark .pane-scroll::-webkit-scrollbar-thumb:hover {
+  background: #4e5870;
 }
 
 .markdown-body > :first-child {
@@ -75,9 +108,38 @@ body,
   margin-bottom: 0;
 }
 
+.reader-prose {
+  font-family: var(--reader-font-family);
+  font-size: var(--reader-font-size);
+  line-height: var(--reader-line-height);
+}
+
 dialog.m3-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.32);
+  background: rgba(15, 23, 42, 0.36);
   backdrop-filter: blur(4px);
+}
+
+.dark dialog.m3-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.68);
+  backdrop-filter: blur(6px);
+}
+
+/* Global Dark Mode Harmonization for secondary modals, drawers, and form controls */
+.dark dialog.m3-dialog {
+  background-color: #161922 !important;
+  color: #eceff4 !important;
+  border: 1px solid #272c3a;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.dark textarea,
+.dark select {
+  color: #eceff4;
+}
+
+.dark select option {
+  background-color: #161922;
+  color: #eceff4;
 }
 
 @keyframes spin {

@@ -78,16 +78,18 @@ export default function SourceSidebar({
               }}
               className={`flex h-9 w-full items-center gap-2.5 rounded-xl px-3 text-[13.5px] transition-colors ${
                 isActive
-                  ? 'bg-[#e8f0fe] font-semibold text-[#0b57d0]'
-                  : 'text-[#4a4f59] hover:bg-[#e9edf3]'
+                  ? 'bg-[#e8f0fe] font-semibold text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]'
+                  : 'text-[#4a4f59] hover:bg-[#e9edf3] dark:text-[#b5bcc9] dark:hover:bg-[#1e222e]'
               }`}
             >
-              <Icon size={16} className={isActive ? 'text-[#0b57d0]' : 'text-[#6c737f]'} />
+              <Icon size={16} className={isActive ? 'text-[#0b57d0] dark:text-[#9ec5fe]' : 'text-[#6c737f] dark:text-[#848d9f]'} />
               <span>{v.name}</span>
               {(v.id === 'briefing' || v.id === 'today') && digest && (
                 <span
                   className={`ml-auto rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-                    isActive ? 'bg-[#0b57d0] text-white' : 'bg-[#e6e9ef] text-[#4a4f59]'
+                    isActive
+                      ? 'bg-[#0b57d0] text-white dark:bg-[#2563eb]'
+                      : 'bg-[#e6e9ef] text-[#4a4f59] dark:bg-[#222736] dark:text-[#9aa4b8]'
                   }`}
                 >
                   {v.id === 'briefing' ? digest.unread_high_score_count || digest.high_score_count : digest.high_score_count}
@@ -103,7 +105,7 @@ export default function SourceSidebar({
         <button
           type="button"
           onClick={() => setTopicsExpanded((open) => !open)}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#6c737f] uppercase hover:text-[#181a1f]"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#6c737f] uppercase hover:text-[#181a1f] dark:text-[#848d9f] dark:hover:text-[#eceff4]"
         >
           {topicsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <span>研究专题 ({topics.length})</span>
@@ -113,7 +115,7 @@ export default function SourceSidebar({
           title="新建研究专题"
           aria-label="新建研究专题"
           onClick={() => onTopicEdit(null)}
-          className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f]"
+          className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f] dark:text-[#848d9f] dark:hover:bg-[#1e222e] dark:hover:text-[#eceff4]"
         >
           <Plus size={14} />
         </button>
@@ -125,7 +127,7 @@ export default function SourceSidebar({
             <button
               type="button"
               onClick={() => onTopicEdit(null)}
-              className="mx-1 rounded-xl border border-dashed border-[#d8dde6] px-3 py-2 text-left text-[12px] text-[#6c737f] transition-colors hover:border-[#0b57d0]/40 hover:bg-white hover:text-[#0b57d0]"
+              className="mx-1 rounded-xl border border-dashed border-[#d8dde6] px-3 py-2 text-left text-[12px] text-[#6c737f] transition-colors hover:border-[#0b57d0]/40 hover:bg-white hover:text-[#0b57d0] dark:border-[#2c3345] dark:text-[#848d9f] dark:hover:border-[#6ea8fe]/50 dark:hover:bg-[#1b1f2c] dark:hover:text-[#9ec5fe]"
             >
               + 创建首个长期研究专题
             </button>
@@ -136,7 +138,9 @@ export default function SourceSidebar({
                 <div
                   key={topic.id}
                   className={`group flex items-center gap-1.5 rounded-xl px-3 py-1.5 transition-colors ${
-                    isSelected ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'text-[#4a4f59] hover:bg-[#e9edf3]'
+                    isSelected
+                      ? 'bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]'
+                      : 'text-[#4a4f59] hover:bg-[#e9edf3] dark:text-[#b5bcc9] dark:hover:bg-[#1e222e]'
                   }`}
                 >
                   <Sparkles size={13} className={isSelected ? 'shrink-0 text-[#0b57d0]' : 'shrink-0 text-[#80868b]'} />
@@ -184,7 +188,7 @@ export default function SourceSidebar({
         <button
           type="button"
           onClick={() => setSourcesExpanded((open) => !open)}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#6c737f] uppercase hover:text-[#181a1f]"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#6c737f] uppercase hover:text-[#181a1f] dark:text-[#848d9f] dark:hover:text-[#eceff4]"
         >
           {sourcesExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <span>信息源 ({enabledCount}/{sources.length})</span>
@@ -195,7 +199,7 @@ export default function SourceSidebar({
             title="精选订阅源包"
             aria-label="精选订阅源包"
             onClick={onOpenPacks}
-            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#0b57d0] hover:bg-[#e8f0fe]"
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#0b57d0] hover:bg-[#e8f0fe] dark:text-[#8ab4f8] dark:hover:bg-[#1d2d4a]"
           >
             <Package size={13} />
           </button>
@@ -204,7 +208,7 @@ export default function SourceSidebar({
             title="导入 / 导出订阅"
             aria-label="导入或导出订阅"
             onClick={onImportExport}
-            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f]"
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f] dark:text-[#848d9f] dark:hover:bg-[#1e222e] dark:hover:text-[#eceff4]"
           >
             <FolderDown size={13} />
           </button>
@@ -213,7 +217,7 @@ export default function SourceSidebar({
             title="添加信息源"
             aria-label="添加信息源"
             onClick={() => setModalOpen(true)}
-            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f]"
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6c737f] hover:bg-[#e9edf3] hover:text-[#181a1f] dark:text-[#848d9f] dark:hover:bg-[#1e222e] dark:hover:text-[#eceff4]"
           >
             <Plus size={14} />
           </button>
@@ -231,8 +235,8 @@ export default function SourceSidebar({
             }}
             className={`mb-0.5 flex h-8 w-full items-center gap-2 rounded-xl px-3 text-[12.5px] transition-colors ${
               sourceId === undefined && !category
-                ? 'bg-[#e8f0fe]/70 font-medium text-[#0b57d0]'
-                : 'text-[#5c6370] hover:bg-[#e9edf3]'
+                ? 'bg-[#e8f0fe]/70 font-medium text-[#0b57d0] dark:bg-[#1d2d4a]/80 dark:text-[#9ec5fe]'
+                : 'text-[#5c6370] hover:bg-[#e9edf3] dark:text-[#9aa4b8] dark:hover:bg-[#1e222e]'
             }`}
           >
             <Radio size={13} />
@@ -249,7 +253,9 @@ export default function SourceSidebar({
                   setPage(0)
                 }}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-1 text-left text-[11.5px] font-semibold transition-colors ${
-                  category === group ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'text-[#6c737f] hover:bg-[#e9edf3]'
+                  category === group
+                    ? 'bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]'
+                    : 'text-[#6c737f] hover:bg-[#e9edf3] dark:text-[#848d9f] dark:hover:bg-[#1e222e]'
                 }`}
               >
                 <span className="truncate">{group}</span>
@@ -285,7 +291,9 @@ export default function SourceSidebar({
                     <div
                       key={source.id}
                       className={`group flex items-center rounded-xl px-2.5 py-1.5 transition-colors ${
-                        isSelected ? 'bg-[#e8f0fe] text-[#0b57d0]' : 'hover:bg-[#e9edf3]'
+                        isSelected
+                          ? 'bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]'
+                          : 'hover:bg-[#e9edf3] dark:hover:bg-[#1e222e]'
                       }`}
                     >
                       <button
@@ -303,9 +311,9 @@ export default function SourceSidebar({
                           className={`min-w-0 flex-1 truncate text-[12.5px] ${
                             source.enabled
                               ? isSelected
-                                ? 'font-semibold text-[#0b57d0]'
-                                : 'font-medium text-[#24272c]'
-                              : 'text-[#9aa0a6] line-through'
+                                ? 'font-semibold text-[#0b57d0] dark:text-[#9ec5fe]'
+                                : 'font-medium text-[#24272c] dark:text-[#d8dee9]'
+                              : 'text-[#9aa0a6] line-through dark:text-[#667085]'
                           }`}
                         >
                           {source.name}

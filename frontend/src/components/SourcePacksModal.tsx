@@ -81,19 +81,19 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
         e.preventDefault()
         if (!installingId) onClose()
       }}
-      className="m3-dialog m-auto max-h-[88vh] w-[680px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[24px] border-0 bg-white p-0 text-[#181a1f] shadow-2xl"
+      className="m3-dialog m-auto max-h-[88vh] w-[680px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[24px] border-0 bg-white p-0 text-[#181a1f] shadow-2xl dark:bg-[#161922] dark:text-[#eceff4]"
     >
       {/* Header */}
-      <div className="flex items-start justify-between gap-4 border-b border-[#eff1f5] px-7 py-5">
+      <div className="flex items-start justify-between gap-4 border-b border-[#eff1f5] px-7 py-5 dark:border-[#242938]">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#e8f0fe] text-[#0b57d0]">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]">
             <Package size={20} />
           </div>
           <div>
             <h2 id="source-packs-title" className="text-[18px] font-semibold tracking-[-0.015em]">
               精选高质量订阅源包
             </h2>
-            <p className="mt-0.5 text-[12.5px] text-[#5c6370]">
+            <p className="mt-0.5 text-[12.5px] text-[#5c6370] dark:text-[#9aa4b8]">
               按领域精选高信噪比 RSS、GitHub Releases 与热门开源项目，一键订阅并自动跳过重复项。
             </p>
           </div>
@@ -103,7 +103,7 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
           aria-label="关闭"
           disabled={Boolean(installingId)}
           onClick={onClose}
-          className="rounded-full p-2 text-[#5f6368] hover:bg-[#f1f3f6] disabled:opacity-40"
+          className="rounded-full p-2 text-[#5f6368] hover:bg-[#f1f3f6] disabled:opacity-40 dark:text-[#8f99ad] dark:hover:bg-[#242938]"
         >
           <X size={18} />
         </button>
@@ -111,7 +111,7 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
 
       {/* Newly Imported Action Banner */}
       {totalNewlyImported > 0 && (
-        <div className="flex items-center justify-between gap-3 border-b border-[#d4edda] bg-[#eef8f1] px-7 py-3 text-[13px] text-[#137333]">
+        <div className="flex items-center justify-between gap-3 border-b border-[#d4edda] bg-[#eef8f1] px-7 py-3 text-[13px] text-[#137333] dark:border-[#1e462d] dark:bg-[#13291b] dark:text-[#6dd58c]">
           <span>本次已成功新增 {totalNewlyImported} 个高质量信息源，立即抓取即可充实今日简报。</span>
           <button
             type="button"
@@ -119,7 +119,7 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
               onClose()
               onTriggerFetch()
             }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#137333] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#0f5d29]"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#137333] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#0f5d29] dark:bg-[#1e8e3e] dark:hover:bg-[#187633]"
           >
             <RefreshCw size={13} />
             <span>立即抓取</span>
@@ -130,14 +130,14 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
       {/* Body */}
       <div className="pane-scroll max-h-[calc(88vh-150px)] overflow-y-auto px-7 py-5">
         {error && (
-          <div role="alert" className="mb-4 rounded-xl bg-[#fce8e6] px-4 py-3 text-[13px] text-[#c5221f]">
+          <div role="alert" className="mb-4 rounded-xl bg-[#fce8e6] px-4 py-3 text-[13px] text-[#c5221f] dark:bg-[#3a1a1d] dark:text-[#f28b82]">
             {error}
           </div>
         )}
 
         {loading ? (
-          <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-[#6c737f]">
-            <LoaderCircle size={22} className="spin text-[#0b57d0]" />
+          <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-[#6c737f] dark:text-[#8f99ad]">
+            <LoaderCircle size={22} className="spin text-[#0b57d0] dark:text-[#8ab4f8]" />
             <span className="text-[13px]">正在加载精选源包…</span>
           </div>
         ) : (
@@ -151,22 +151,22 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
               return (
                 <div
                   key={pack.id}
-                  className="rounded-2xl border border-[#e6e8ee] bg-white p-4 transition-colors hover:border-[#cfd6e3]"
+                  className="rounded-2xl border border-[#e6e8ee] bg-white p-4 transition-colors hover:border-[#cfd6e3] dark:border-[#262c3b] dark:bg-[#1a1e2a] dark:hover:border-[#364058]"
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-[15px] font-semibold text-[#181a1f]">{pack.name}</h3>
+                        <h3 className="text-[15px] font-semibold text-[#181a1f] dark:text-[#f3f6fc]">{pack.name}</h3>
                         {pack.badge && (
-                          <span className="rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11px] font-medium text-[#0b57d0]">
+                          <span className="rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11px] font-medium text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]">
                             {pack.badge}
                           </span>
                         )}
-                        <span className="text-[11.5px] text-[#6c737f] tabular-nums">
+                        <span className="text-[11.5px] text-[#6c737f] tabular-nums dark:text-[#8f99ad]">
                           {pack.installed_count}/{pack.total_count} 已订阅
                         </span>
                       </div>
-                      <p className="mt-1 text-[12.5px] leading-relaxed text-[#5c6370]">
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-[#5c6370] dark:text-[#9aa4b8]">
                         {pack.description}
                       </p>
                     </div>
@@ -177,8 +177,8 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
                       onClick={() => void handleInstall(pack)}
                       className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium transition-colors ${
                         allInstalled
-                          ? 'bg-[#eef8f1] text-[#137333]'
-                          : 'bg-[#0b57d0] text-white hover:bg-[#0842a0] disabled:opacity-50'
+                          ? 'bg-[#eef8f1] text-[#137333] dark:bg-[#132f1e] dark:text-[#6dd58c]'
+                          : 'bg-[#0b57d0] text-white hover:bg-[#0842a0] disabled:opacity-50 dark:bg-[#2563eb] dark:hover:bg-[#1d4ed8]'
                       }`}
                     >
                       {isInstalling ? (
@@ -198,18 +198,18 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
                   </div>
 
                   {/* Expandable Source Preview */}
-                  <div className="mt-3 border-t border-[#f2f4f7] pt-2.5">
+                  <div className="mt-3 border-t border-[#f2f4f7] pt-2.5 dark:border-[#252b3b]">
                     <button
                       type="button"
                       onClick={() => toggleExpand(pack.id)}
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[#5f6368] hover:text-[#181a1f]"
+                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[#5f6368] hover:text-[#181a1f] dark:text-[#8f99ad] dark:hover:text-[#eceff4]"
                     >
                       <span>{isExpanded ? '收起源列表' : `查看包含的 ${pack.total_count} 个信息源`}</span>
                       {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                     </button>
 
                     {isExpanded && (
-                      <ul className="mt-2.5 space-y-1.5 rounded-xl bg-[#f8fafe] p-3">
+                      <ul className="mt-2.5 space-y-1.5 rounded-xl bg-[#f8fafe] p-3 dark:bg-[#131722]">
                         {pack.sources.map((src, index) => (
                           <li
                             key={`${pack.id}-${index}`}
@@ -217,19 +217,19 @@ export default function SourcePacksModal({ onClose, onInstalled, onTriggerFetch 
                           >
                             <div className="flex min-w-0 items-center gap-2">
                               <SourceTypeIcon type={src.type} size={13} />
-                              <span className="truncate font-medium text-[#181a1f]">{src.name}</span>
+                              <span className="truncate font-medium text-[#181a1f] dark:text-[#eceff4]">{src.name}</span>
                               {src.description && (
-                                <span className="hidden truncate text-[#6c737f] sm:inline">
+                                <span className="hidden truncate text-[#6c737f] dark:text-[#8f99ad] sm:inline">
                                   — {src.description}
                                 </span>
                               )}
                             </div>
                             <div className="flex shrink-0 items-center gap-2">
-                              <span className="text-[11px] text-[#80868b]">
+                              <span className="text-[11px] text-[#80868b] dark:text-[#7f889c]">
                                 {sourceTypeLabel(src.type)}
                               </span>
                               {src.installed && (
-                                <span className="rounded-full bg-[#e6f4ea] px-2 py-0.5 text-[10.5px] font-medium text-[#137333]">
+                                <span className="rounded-full bg-[#e6f4ea] px-2 py-0.5 text-[10.5px] font-medium text-[#137333] dark:bg-[#132f1e] dark:text-[#6dd58c]">
                                   已订阅
                                 </span>
                               )}

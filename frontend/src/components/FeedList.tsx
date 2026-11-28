@@ -102,14 +102,14 @@ export default function FeedList({
   const headerTitle = topic ? topic.name : activeSource ? activeSource.name : category ?? activeViewName
 
   return (
-    <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-white ring-1 ring-[#e6e8ee]">
+    <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-white ring-1 ring-[#e6e8ee] dark:bg-[#161922] dark:ring-[#272c3a]">
       {/* Clean Single-Row Sticky Header */}
-      <div className="relative flex shrink-0 items-center justify-between gap-3 border-b border-[#eff1f5] px-5 py-3">
+      <div className="relative flex shrink-0 items-center justify-between gap-3 border-b border-[#eff1f5] px-5 py-3 dark:border-[#242938]">
         <div className="flex min-w-0 items-center gap-2">
-          <h1 className="truncate text-[15.5px] font-semibold tracking-[-0.01em] text-[#181a1f]">
+          <h1 className="truncate text-[15.5px] font-semibold tracking-[-0.01em] text-[#181a1f] dark:text-[#f3f6fc]">
             {headerTitle}
           </h1>
-          <span className="shrink-0 rounded-full bg-[#f1f3f6] px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-[#6c737f]">
+          <span className="shrink-0 rounded-full bg-[#f1f3f6] px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-[#6c737f] dark:bg-[#222736] dark:text-[#9aa4b8]">
             {loading ? '…' : total}
           </span>
           {topic && (
@@ -117,7 +117,7 @@ export default function FeedList({
               type="button"
               aria-label="清除专题筛选"
               onClick={onClearTopic}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]"
             >
               <span>专题</span>
               <X size={11} />
@@ -131,7 +131,7 @@ export default function FeedList({
                 setCategory(undefined)
                 setPage(0)
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]"
             >
               <span>领域</span>
               <X size={11} />
@@ -145,7 +145,7 @@ export default function FeedList({
                 setSourceId(undefined)
                 setPage(0)
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]"
             >
               <span>单源</span>
               <X size={11} />
@@ -156,7 +156,7 @@ export default function FeedList({
               type="button"
               onClick={() => onTagClick(activeTag)}
               aria-label={`清除标签 ${activeTag}`}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11.5px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]"
             >
               <span>#{activeTag}</span>
               <X size={11} />
@@ -166,7 +166,7 @@ export default function FeedList({
 
         <div className="flex shrink-0 items-center gap-2">
           {/* Segmented Sort Control */}
-          <div className="inline-flex rounded-full bg-[#f1f3f6] p-0.5" role="group" aria-label="排序方式">
+          <div className="inline-flex rounded-full bg-[#f1f3f6] p-0.5 dark:bg-[#1e222e]" role="group" aria-label="排序方式">
             {([['relevance', '相关'], ['latest', '最新']] as const).map(([value, label]) => (
               <button
                 key={value}
@@ -175,8 +175,8 @@ export default function FeedList({
                 onClick={() => onSortChange(value)}
                 className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
                   sortBy === value
-                    ? 'bg-white text-[#181a1f] shadow-2xs'
-                    : 'text-[#6c737f] hover:text-[#181a1f]'
+                    ? 'bg-white text-[#181a1f] shadow-2xs dark:bg-[#2b3142] dark:text-[#f3f6fc]'
+                    : 'text-[#6c737f] hover:text-[#181a1f] dark:text-[#8f99ad] dark:hover:text-[#eceff4]'
                 }`}
               >
                 {label}
@@ -192,14 +192,14 @@ export default function FeedList({
               onClick={() => setFiltersOpen((open) => !open)}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors ${
                 filtersOpen || activeFilterCount > 0
-                  ? 'bg-[#e8f0fe] text-[#0b57d0]'
-                  : 'bg-[#f1f3f6] text-[#4a4f59] hover:bg-[#e7ebf1]'
+                  ? 'bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]'
+                  : 'bg-[#f1f3f6] text-[#4a4f59] hover:bg-[#e7ebf1] dark:bg-[#1e222e] dark:text-[#b5bcc9] dark:hover:bg-[#2a3040]'
               }`}
             >
               <SlidersHorizontal size={13} />
               <span>筛选</span>
               {activeFilterCount > 0 && (
-                <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[#0b57d0] px-1 text-[10px] font-semibold text-white">
+                <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[#0b57d0] px-1 text-[10px] font-semibold text-white dark:bg-[#2563eb]">
                   {activeFilterCount}
                 </span>
               )}
@@ -208,7 +208,7 @@ export default function FeedList({
             {filtersOpen && (
               <div
                 aria-label="快捷筛选"
-                className="absolute right-0 z-30 mt-2 w-[300px] rounded-2xl border border-[#e6e8ee] bg-white p-4 shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
+                className="absolute right-0 z-30 mt-2 w-[300px] rounded-2xl border border-[#e6e8ee] bg-white p-4 shadow-[0_12px_32px_rgba(15,23,42,0.12)] dark:border-[#2c3345] dark:bg-[#1c202c]"
               >
                 <div className="space-y-4">
                   <div>
@@ -318,8 +318,8 @@ export default function FeedList({
 
       {/* Optional Topic Question Banner (Compact 1-Line) */}
       {topic?.question && (
-        <div className="shrink-0 border-b border-[#eff1f5] bg-[#f8fafe] px-5 py-2 text-[12px] text-[#4a4f59]">
-          <span className="mr-1.5 font-medium text-[#0b57d0]">研究问题</span>
+        <div className="shrink-0 border-b border-[#eff1f5] bg-[#f8fafe] px-5 py-2 text-[12px] text-[#4a4f59] dark:border-[#242938] dark:bg-[#1a1f2c] dark:text-[#b5bcc9]">
+          <span className="mr-1.5 font-medium text-[#0b57d0] dark:text-[#8ab4f8]">研究问题</span>
           <span title={topic.question} className="line-clamp-1 inline">{topic.question}</span>
         </div>
       )}
@@ -390,7 +390,7 @@ export default function FeedList({
             </div>
           </div>
         ) : (
-          <div className="divide-y divide-[#f2f4f7]">
+          <div className="divide-y divide-[#f2f4f7] dark:divide-[#232836]">
             {items.map((item) => {
               const isSelected = selectedItem?.id === item.id
               const isBusy = pending.has(`item-${item.id}`)
@@ -400,11 +400,13 @@ export default function FeedList({
                   key={item.id}
                   onClick={() => handleSelectItem(item)}
                   className={`group relative cursor-pointer px-5 py-4 transition-colors ${
-                    isSelected ? 'bg-[#f0f5ff]' : 'hover:bg-[#f9fafc]'
+                    isSelected
+                      ? 'bg-[#f0f5ff] dark:bg-[#1a2438]'
+                      : 'hover:bg-[#f9fafc] dark:hover:bg-[#1b1f2c]'
                   }`}
                 >
                   {isSelected && (
-                    <span className="absolute top-3.5 bottom-3.5 left-0 w-[3px] rounded-r-full bg-[#0b57d0]" />
+                    <span className="absolute top-3.5 bottom-3.5 left-0 w-[3px] rounded-r-full bg-[#0b57d0] dark:bg-[#6ea8fe]" />
                   )}
 
                   <div className="flex items-start gap-3">
@@ -427,11 +429,13 @@ export default function FeedList({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start gap-2">
                         {!item.is_read && (
-                          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0b57d0]" />
+                          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0b57d0] dark:bg-[#6ea8fe]" />
                         )}
                         <h2
                           className={`line-clamp-2 text-[14.5px] leading-[1.45] tracking-[-0.008em] ${
-                            item.is_read ? 'font-normal text-[#6c737f]' : 'font-semibold text-[#181a1f]'
+                            item.is_read
+                              ? 'font-normal text-[#6c737f] dark:text-[#848d9f]'
+                              : 'font-semibold text-[#181a1f] dark:text-[#f3f6fc]'
                           }`}
                         >
                           {item.title}
@@ -439,14 +443,14 @@ export default function FeedList({
                       </div>
 
                       {item.summary.trim() && (
-                        <p className="mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[#5c6370]">
+                        <p className="mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[#5c6370] dark:text-[#9aa4b8]">
                           {item.summary}
                         </p>
                       )}
 
-                      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#6c737f]">
-                        <span className="font-medium text-[#4a4f59]">{item.source_name}</span>
-                        <span className="text-[#d0d5dd]">·</span>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#6c737f] dark:text-[#848d9f]">
+                        <span className="font-medium text-[#4a4f59] dark:text-[#b5bcc9]">{item.source_name}</span>
+                        <span className="text-[#d0d5dd] dark:text-[#3b4254]">·</span>
                         <time dateTime={item.published_at ?? item.fetched_at}>
                           {relativeTime(item.published_at ?? item.fetched_at)}
                         </time>
@@ -461,8 +465,8 @@ export default function FeedList({
                             aria-pressed={tag.trim().toLowerCase() === activeTag?.trim().toLowerCase()}
                             className={`rounded-md px-1.5 py-0.5 text-[11px] transition-colors ${
                               tag.trim().toLowerCase() === activeTag?.trim().toLowerCase()
-                                ? 'bg-[#dce8fc] font-medium text-[#0842a0]'
-                                : 'bg-[#f1f3f6] text-[#5c6370] hover:bg-[#e6eaf0]'
+                                ? 'bg-[#dce8fc] font-medium text-[#0842a0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]'
+                                : 'bg-[#f1f3f6] text-[#5c6370] hover:bg-[#e6eaf0] dark:bg-[#222736] dark:text-[#9aa4b8] dark:hover:bg-[#2a3144]'
                             }`}
                           >
                             #{tag}
@@ -481,7 +485,7 @@ export default function FeedList({
                                 return next
                               })
                             }}
-                            className="inline-flex items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc]"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11px] font-medium text-[#0b57d0] hover:bg-[#d2e3fc] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]"
                           >
                             <Layers size={11} />
                             <span>{item.duplicate_count} 源</span>
@@ -491,20 +495,20 @@ export default function FeedList({
 
                       {expandedSources.has(item.id) && item.related_sources.length > 0 && (
                         <ul
-                          className="mt-2.5 space-y-1.5 rounded-xl bg-[#f5f7fa] p-3 text-[12px] text-[#4a4f59]"
+                          className="mt-2.5 space-y-1.5 rounded-xl bg-[#f5f7fa] p-3 text-[12px] text-[#4a4f59] dark:bg-[#1b1f2b] dark:text-[#b5bcc9]"
                           onClick={(event) => event.stopPropagation()}
                         >
                           {item.related_sources.map((source) => (
                             <li key={source.item_id} className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium text-[#181a1f]">{source.source_name}</span>
-                              <span className="text-[#80868b]">{source.source_category}</span>
-                              <span className="text-[#80868b]">{relativeTime(source.published_at ?? source.fetched_at)}</span>
+                              <span className="font-medium text-[#181a1f] dark:text-[#eceff4]">{source.source_name}</span>
+                              <span className="text-[#80868b] dark:text-[#7f889c]">{source.source_category}</span>
+                              <span className="text-[#80868b] dark:text-[#7f889c]">{relativeTime(source.published_at ?? source.fetched_at)}</span>
                               {/^https?:\/\//i.test(source.url) && (
                                 <a
                                   href={source.url}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="ml-auto text-[#0b57d0] hover:underline"
+                                  className="ml-auto text-[#0b57d0] hover:underline dark:text-[#8ab4f8]"
                                 >
                                   原文 ↗
                                 </a>
@@ -566,12 +570,12 @@ export default function FeedList({
 
       {/* Pagination Bar */}
       {!error && total > PAGE_SIZE && (
-        <div className="flex shrink-0 items-center justify-between border-t border-[#eff1f5] px-5 py-2.5 text-[12px] text-[#6c737f]">
+        <div className="flex shrink-0 items-center justify-between border-t border-[#eff1f5] px-5 py-2.5 text-[12px] text-[#6c737f] dark:border-[#242938] dark:text-[#8f99ad]">
           <button
             type="button"
             disabled={page === 0 || loading}
             onClick={() => setPage((p) => p - 1)}
-            className="inline-flex items-center gap-1 rounded-full px-3 py-1 hover:bg-[#f1f3f6] disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-full px-3 py-1 hover:bg-[#f1f3f6] disabled:opacity-40 dark:hover:bg-[#242938]"
           >
             <ChevronLeft size={14} />
             上一页
@@ -583,7 +587,7 @@ export default function FeedList({
             type="button"
             disabled={(page + 1) * PAGE_SIZE >= total || loading}
             onClick={() => setPage((p) => p + 1)}
-            className="inline-flex items-center gap-1 rounded-full px-3 py-1 hover:bg-[#f1f3f6] disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-full px-3 py-1 hover:bg-[#f1f3f6] disabled:opacity-40 dark:hover:bg-[#242938]"
           >
             下一页
             <ChevronRight size={14} />
