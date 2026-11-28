@@ -259,6 +259,78 @@ CURATED_SOURCE_PACKS: tuple[dict, ...] = (
             },
         ],
     },
+    {
+        "id": "macro-geopolitics",
+        "name": "全球政治与宏观经济",
+        "description": "汇聚央行与多边机构一手公告、顶级智库战略长文及欧美/亚太/中文财经媒体，多视角追踪全球政经脉动。",
+        "category": "政治经济",
+        "badge": "宏观政经",
+        "sources": [
+            {
+                "name": "Federal Reserve Press Releases",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.federalreserve.gov/feeds/press_all.xml"},
+                "description": "美联储利率决议、货币政策与官方新闻稿",
+            },
+            {
+                "name": "IMF Blog",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.imf.org/en/Blogs/rss"},
+                "description": "国际货币基金组织全球经济增长、通胀与财政研究",
+            },
+            {
+                "name": "Project Syndicate",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.project-syndicate.org/rss"},
+                "description": "诺奖经济学家、前央行行长与政要深度评论专栏",
+            },
+            {
+                "name": "Foreign Affairs",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.foreignaffairs.com/rss.xml"},
+                "description": "国际关系、大国博弈与地缘战略权威期刊",
+            },
+            {
+                "name": "Brookings Institution",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.brookings.edu/feed/"},
+                "description": "布鲁金斯学会公共政策、贸易与宏观经济研究",
+            },
+            {
+                "name": "The Economist · Finance & Economics",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.economist.com/finance-and-economics/rss.xml"},
+                "description": "《经济学人》全球金融市场与宏观经济深度分析",
+            },
+            {
+                "name": "The Economist · International",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.economist.com/international/rss.xml"},
+                "description": "《经济学人》国际政治与跨国趋势报道",
+            },
+            {
+                "name": "FT 中文网",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://www.ftchinese.com/rss/feed"},
+                "description": "英国《金融时报》中文全球财经与时政观察",
+            },
+            {
+                "name": "Nikkei Asia",
+                "type": "rss",
+                "category": "政治经济",
+                "config": {"url": "https://asia.nikkei.com/rss/feed/nar"},
+                "description": "《日经亚洲》亚太地缘政治、经济与产业链动态",
+            },
+        ],
+    },
 )
 
 

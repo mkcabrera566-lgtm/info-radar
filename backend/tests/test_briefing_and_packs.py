@@ -28,7 +28,15 @@ def test_source_packs_list_and_idempotent_install(tmp_path):
         packs_resp = client.get("/api/source-packs")
         assert packs_resp.status_code == 200
         packs = packs_resp.json()
-        assert len(packs) >= 5
+        assert len(packs) >= 6
+
+        macro_pack = next(p for p in packs if p["id"] == "macro-geopolitics")
+        assert macro_pack["category"] == "政治经济"
+        assert macro_pack["total_count"] >= 8
+        macro_install = client.post("/api/source-packs/macro-geopolitics/install")
+        assert macro_install.status_code == 200
+        assert macro_install.json()["imported"] == macro_pack["total_count"]
+        assert macro_install.json()["errors"] == []
 
         eng_pack = next(p for p in packs if p["id"] == "engineering-arch")
         assert eng_pack["installed_count"] == 1
