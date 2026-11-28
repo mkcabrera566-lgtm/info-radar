@@ -38,13 +38,14 @@ ITEM_FROM = " FROM items i JOIN sources s ON s.id = i.source_id"
 ITEM_COLUMNS = """i.id, i.source_id, i.title, i.url, i.summary, i.score, i.tags_json,
     i.published_at, i.fetched_at, i.is_read, i.is_starred, i.is_dismissed,
     i.canonical_url, i.muted_by_json, s.name AS source_name, s.type AS source_type,
-    s.category AS source_category,
+    s.category AS source_category, i.note_updated_at,
+    (length(trim(i.user_note)) > 0) AS has_note,
     (length(trim(i.full_content)) > 0) AS has_full_content,
     (length(trim(i.deep_analysis)) > 0) AS has_deep_analysis"""
 ITEM_LIST_SELECT = ("SELECT " + ITEM_COLUMNS +
-                    ", '' AS raw_content, '' AS full_content, '' AS deep_analysis" + ITEM_FROM)
+                    ", '' AS user_note, '' AS raw_content, '' AS full_content, '' AS deep_analysis" + ITEM_FROM)
 ITEM_FULL_SELECT = ("SELECT " + ITEM_COLUMNS +
-                    ", i.raw_content, i.full_content, i.deep_analysis" + ITEM_FROM)
+                    ", i.user_note, i.raw_content, i.full_content, i.deep_analysis" + ITEM_FROM)
 ITEM_ORDER = "i.score DESC, COALESCE(i.published_at, i.fetched_at) DESC, i.id DESC"
 ITEM_GROUP = "CASE WHEN i.canonical_url != '' THEN 'url:' || i.canonical_url ELSE 'id:' || i.id END"
 CJK_PATTERN = r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]+"
@@ -228,6 +229,8 @@ class RadarRepository:
                 ("sources", "last_new_items_at", "TEXT"),
                 ("sources", "category", "TEXT NOT NULL DEFAULT '未分类'"),
                 ("items", "full_content", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "user_note", "TEXT NOT NULL DEFAULT ''"),
+                ("items", "note_updated_at", "TEXT"),
                 ("items", "is_dismissed", "INTEGER NOT NULL DEFAULT 0"),
                 ("items", "deep_analysis", "TEXT NOT NULL DEFAULT ''"),
                 ("items", "canonical_url", "TEXT NOT NULL DEFAULT ''"),
@@ -240,7 +243,7 @@ class RadarRepository:
                 columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-                    if column in {"is_muted", "muted_by_json"}:
+                    if column in {"is_muted", "muted_by_json", "user_note"}:
                         needs_backfill = True
             connection.execute("""UPDATE sources SET last_success_at=last_fetched_at
                 WHERE last_success_at IS NULL AND last_fetched_at IS NOT NULL
@@ -674,7 +677,7 @@ class RadarRepository:
     @staticmethod
     def _sync_item_indexes(connection, item_id: int, rules: list[MuteRuleOut]) -> None:
         row = connection.execute(
-            "SELECT title, summary, tags_json, raw_content, full_content FROM items WHERE id=?",
+            "SELECT title, summary, tags_json, raw_content, full_content, user_note FROM items WHERE id=?",
             (item_id,),
         ).fetchone()
         if row is None:
@@ -686,7 +689,7 @@ class RadarRepository:
         connection.execute("DELETE FROM item_tags WHERE item_id=?", (item_id,))
         connection.executemany("INSERT INTO item_tags(item_id,norm_tag) VALUES (?,?)",
                                [(item_id, tag) for tag in {t.strip().casefold() for t in tags}])
-        content = row["raw_content"] + " " + row["full_content"]
+        content = " ".join((row["raw_content"], row["full_content"], row["user_note"]))
         tags_text = " ".join(tags)
         connection.execute("DELETE FROM items_fts WHERE rowid=?", (item_id,))
         connection.execute(
@@ -760,6 +763,7 @@ class RadarRepository:
         tag: str | None = None,
         dedup: bool = True,
         include_content: bool = False,
+        has_note_only: bool = False,
         min_score: int = 0,
         is_read: bool | None = None,
         is_starred: bool | None = None,
@@ -773,6 +777,8 @@ class RadarRepository:
         # prefer the score index even when the latest index can satisfy ordering.
         conditions = ["i.score >= ?"] if min_score > 1 else ["1=1"]
         params = [min_score] if min_score > 1 else []
+        if has_note_only:
+            conditions.append("length(trim(i.user_note)) > 0")
         for key, value in (
             ("source_id", source_id),
             ("is_read", is_read),
@@ -791,7 +797,7 @@ class RadarRepository:
             conditions.append("i.is_dismissed=1")
         elif noise_mode == "muted":
             conditions.extend(["i.is_dismissed=0", "i.is_muted=1"])
-        elif is_starred is not True:
+        elif is_starred is not True and not has_note_only:
             conditions.extend(["i.is_dismissed=0", "i.is_muted=0"])
         norm_tag = (tag or "").strip().casefold()
         if norm_tag:
@@ -800,7 +806,10 @@ class RadarRepository:
         order = ("i.score DESC, i.id DESC" if score_order else
                  "COALESCE(i.published_at, i.fetched_at) DESC, i.score DESC, i.id DESC"
                  if sort_by == "latest" else ITEM_ORDER)
-        fold = dedup and source_id is None and noise_mode == "active" and is_starred is not True
+        if has_note_only:
+            order = "i.note_updated_at DESC, i.id DESC"
+        fold = (dedup and not has_note_only and source_id is None
+                and noise_mode == "active" and is_starred is not True)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
             if q and q.strip():
@@ -816,8 +825,9 @@ class RadarRepository:
                     conditions.append("(i.title LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' "
                                       "OR i.tags_json LIKE ? ESCAPE '\\' "
                                       "OR i.raw_content LIKE ? ESCAPE '\\' "
-                                      "OR i.full_content LIKE ? ESCAPE '\\')")
-                    params.extend([self._like(q.strip())] * 5)
+                                      "OR i.full_content LIKE ? ESCAPE '\\' "
+                                      "OR i.user_note LIKE ? ESCAPE '\\')")
+                    params.extend([self._like(q.strip())] * 6)
             topic = None
             if topic_id is not None:
                 row = connection.execute("SELECT * FROM topics WHERE id=?", (topic_id,)).fetchone()
@@ -844,7 +854,8 @@ class RadarRepository:
                 date = item.published_at or item.fetched_at
                 return ((date, item.effective_score, item.id) if sort_by == "latest" else
                         (item.effective_score, date, item.id))
-            ranked.sort(key=ranking_key, reverse=True)
+            ranked.sort(key=(lambda item: (item.note_updated_at or "", item.id))
+                        if has_note_only else ranking_key, reverse=True)
             start = max(0, offset)
             end = None if limit == -1 else start + max(0, min(limit, 200))
             return ranked[start:end], len(ranked)
@@ -992,7 +1003,7 @@ class RadarRepository:
 
     def update_item_flags(
         self, item_id: int, is_read: bool | None = None, is_starred: bool | None = None,
-        is_dismissed: bool | None = None
+        is_dismissed: bool | None = None, user_note: str | None = None
     ) -> ItemOut | None:
         fields = {
             key: value
@@ -1000,12 +1011,18 @@ class RadarRepository:
             if value is not None
         }
 
+        if user_note is not None:
+            fields["user_note"] = user_note.strip()
+            fields["note_updated_at"] = _utc() if fields["user_note"] else None
+
         def update(connection):
             if fields:
                 connection.execute(
                     "UPDATE items SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
                     (*fields.values(), item_id),
                 )
+            if user_note is not None:
+                self._sync_item_indexes(connection, item_id, self._rules(connection))
             row = connection.execute(ITEM_FULL_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
             return self._item(row) if row else None
 

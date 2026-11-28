@@ -56,7 +56,7 @@ type Props = {
   runAction: (key: string, work: () => Promise<void>) => Promise<void>
   enabledCount: number
   selectedItem: Item | null
-  handleUpdateItem: (item: Item, flags: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean }) => Promise<void>
+  handleUpdateItem: (item: Item, flags: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean; user_note?: string }) => Promise<void>
   handleSelectItem: (item: Item) => void
   items: Item[]
   expandedItemId: number | null
@@ -752,6 +752,7 @@ export default function ReaderPane({
               </div>
 
               {/* Full Article Reader Section */}
+              <NoteCard key={selectedItem.id} item={selectedItem} saving={pending.has(`item-${selectedItem.id}`)} onSave={handleUpdateItem} />
               <section className="mt-6" aria-label="正文全文">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eff1f5] pb-3 dark:border-[#242938]">
                   <div className="flex items-center gap-2">
@@ -858,4 +859,34 @@ export default function ReaderPane({
         ))}
     </aside>
   )
+}
+
+function NoteCard({ item, saving, onSave }: {
+  item: Item; saving: boolean
+  onSave: (item: Item, flags: { user_note: string }) => Promise<void>
+}) {
+  const [draft, setDraft] = useState(item.user_note)
+  const loading = item.has_note && !item.user_note
+  useEffect(() => { setDraft(item.user_note) }, [item.user_note, item.note_updated_at])
+  const save = () => { if (!saving && !loading) void onSave(item, { user_note: draft }) }
+  return <section aria-label="个人批注" className="mt-5 rounded-2xl border border-[#e6e8ee] bg-[#f8f9fb] p-4 dark:border-[#272c3a] dark:bg-[#1b1f2b]">
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-sm font-semibold text-[#181a1f] dark:text-[#f3f6fc]">个人批注</h3>
+      <span className="text-xs text-[#6c737f] dark:text-[#9aa4b8]">{loading ? '加载批注中…' : item.note_updated_at ? `最近保存：${new Date(item.note_updated_at).toLocaleString()}` : '记录你的思考'}</span>
+    </div>
+    <textarea aria-label="编辑个人批注" maxLength={4000} rows={4} value={draft} disabled={loading || saving}
+      onChange={event => setDraft(event.target.value)} onKeyDown={event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); save() }
+      }} placeholder="写下阅读收获、疑问或后续行动…"
+      className="w-full resize-y rounded-xl border border-[#d0d5dd] bg-white p-3 text-sm text-[#181a1f] disabled:opacity-50 dark:border-[#323a50] dark:bg-[#131620] dark:text-[#eceff4]" />
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <span className="mr-auto text-[#6c737f] dark:text-[#9aa4b8]">{draft.length}/4000 · Ctrl / Cmd + Enter 保存</span>
+      <button type="button" disabled={saving || loading || (!item.has_note && !draft)} onClick={() => {
+        if (item.has_note) void onSave(item, { user_note: '' })
+        else setDraft('')
+      }} className="rounded-full px-3 py-1.5 text-[#5f6368] hover:bg-[#e9eef6] disabled:opacity-40 dark:text-[#b5bcc9] dark:hover:bg-[#2b3142]">清空</button>
+      <button type="button" disabled={saving || loading || draft === item.user_note} onClick={save}
+        className="inline-flex items-center gap-1 rounded-full bg-[#0b57d0] px-3 py-1.5 text-white disabled:opacity-40">{saving && <LoaderCircle size={12} className="spin" />}{saving ? '保存中…' : '保存批注'}</button>
+    </div>
+  </section>
 }

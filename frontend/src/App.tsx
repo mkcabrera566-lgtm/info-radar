@@ -15,6 +15,7 @@ import SourceImportExportModal from './components/SourceImportExportModal'
 import SourcePacksModal from './components/SourcePacksModal'
 import CommandPalette, { type Command } from './components/CommandPalette'
 import ShortcutsModal from './components/ShortcutsModal'
+import ExportReportModal from './components/ExportReportModal'
 
 export default function App() {
   const [topics, setTopics] = useState<Topic[]>([])
@@ -90,6 +91,7 @@ export default function App() {
   const [sourceIoOpen, setSourceIoOpen] = useState(false)
   const [packsModalOpen, setPacksModalOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const readerLauncher = useRef<HTMLElement | null>(null)
@@ -127,6 +129,7 @@ export default function App() {
         ...item,
         full_content: item.full_content || (item.has_full_content ? cached.full_content ?? '' : ''),
         deep_analysis: item.deep_analysis || (item.has_deep_analysis ? cached.deep_analysis ?? '' : ''),
+        user_note: item.user_note || (item.has_note && item.note_updated_at === cached.note_updated_at ? cached.user_note ?? '' : ''),
       }
     }
     activeItemRef.current = item
@@ -156,14 +159,18 @@ export default function App() {
     }
   }
 
-  const onItemUpdated = (item: Item) => {
+  const onItemUpdated = (item: Item, includeNote = false) => {
     detailVersions.current.set(item.id, (detailVersions.current.get(item.id) ?? 0) + 1)
+    detailRequests.current.delete(item.id)
     const fields = {
       full_content: item.full_content, deep_analysis: item.deep_analysis,
       has_full_content: item.has_full_content, has_deep_analysis: item.has_deep_analysis,
+      // Content requests may predate a note save; only detail hydration includes notes.
+      ...(includeNote ? { user_note: item.user_note, note_updated_at: item.note_updated_at, has_note: item.has_note } : {}),
     }
+    const cached = detailCache.current.get(item.id)
     detailCache.current.delete(item.id)
-    detailCache.current.set(item.id, fields)
+    detailCache.current.set(item.id, { ...cached, ...fields })
     if (detailCache.current.size > 32) detailCache.current.delete(detailCache.current.keys().next().value!)
     patchItem(item.id, fields)
   }
@@ -171,7 +178,7 @@ export default function App() {
   useEffect(() => {
     const item = activeItem
     if (!item || !((item.has_full_content && !item.full_content) ||
-      (item.has_deep_analysis && !item.deep_analysis))) return
+      (item.has_deep_analysis && !item.deep_analysis) || (item.has_note && !item.user_note))) return
     let active = true
     const version = detailVersions.current.get(item.id) ?? 0
     let request = detailRequests.current.get(item.id)
@@ -182,11 +189,11 @@ export default function App() {
       void request.then(clear, clear)
     }
     void request.then(detail => {
-      if (mounted.current && version === (detailVersions.current.get(item.id) ?? 0)) onItemUpdated(detail)
+      if (mounted.current && version === (detailVersions.current.get(item.id) ?? 0)) onItemUpdated(detail, true)
     }).catch(e => { if (active) setToast(getErrorMessage(e)) })
     return () => { active = false }
   }, [activeItem?.id, activeItem?.has_full_content, activeItem?.has_deep_analysis,
-    activeItem?.full_content, activeItem?.deep_analysis])
+    activeItem?.full_content, activeItem?.deep_analysis, activeItem?.has_note, activeItem?.user_note])
 
   async function onContextLoaded(itemId: number) {
     await runAction(`context-${itemId}`, async () => {
@@ -398,10 +405,18 @@ export default function App() {
 
   const handleUpdateItem = (
     item: Item,
-    flags: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean },
+    flags: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean; user_note?: string },
   ) =>
     runAction(`item-${item.id}`, async () => {
       const updated = await api.updateItem(item.id, flags)
+      if (flags.user_note !== undefined) {
+        detailVersions.current.set(item.id, (detailVersions.current.get(item.id) ?? 0) + 1)
+        detailRequests.current.delete(item.id)
+        const note = { user_note: updated.user_note, note_updated_at: updated.note_updated_at, has_note: updated.has_note }
+        detailCache.current.set(item.id, { ...detailCache.current.get(item.id), ...note })
+        if (detailCache.current.size > 32) detailCache.current.delete(detailCache.current.keys().next().value!)
+        patchItem(item.id, note)
+      }
       patchItem(updated.id, {
         is_read: updated.is_read, is_starred: updated.is_starred,
         is_dismissed: updated.is_dismissed,
@@ -457,6 +472,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (exportOpen) return
       if (event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault()
         if (!event.repeat) {
@@ -543,6 +559,7 @@ export default function App() {
     setSearch(''); setQuery(''); setTag(undefined); setMinScore(0); setTimeRange('all'); setPage(0)
   }
   const commands: Command[] = [
+    { id: 'export-markdown', group: '快捷动作', label: '导出 Markdown 研报', keywords: 'export markdown notes report', run: () => setExportOpen(true) },
     ...VIEWS.map((entry, index) => ({ id: `view-${entry.id}`, group: '视图导航', label: entry.name,
       keywords: ['briefing daily today', 'all feed', 'today highlights', 'unread', 'starred favorites'][index], run: () => navigate(entry.id) })),
     { id: 'fetch', group: '快捷动作', label: '立即抓取最新信号', keywords: 'fetch refresh sync', run: () => { void handleRunFetch() } },
@@ -771,6 +788,7 @@ export default function App() {
           />
         ) : (
           <FeedList
+            onExport={() => setExportOpen(true)}
             onMarkAllRead={handleMarkAllRead} markingRead={pending.has('mark-read')} unreadView={view === 'unread'}
             topic={topics.find(topic => topic.id === topicId)} onClearTopic={() => changeFilter(() => setTopicId(undefined))}
             dedup={dedup} onDedupChange={() => changeFilter(() => setDedup(value => !value))}
@@ -863,6 +881,9 @@ export default function App() {
       {topicModalOpen && <TopicModal topic={editingTopic} sources={sources} onClose={closeTopic} onSaved={() => { closeTopic(); refreshTopics(); setToast('研究专题已保存') }} />}
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {exportOpen && <ExportReportModal topics={topics} initialTopicId={topicId}
+        initialScope={topicId !== undefined ? 'topic' : view === 'today' || view === 'briefing' ? 'today' : 'starred'}
+        onClose={() => setExportOpen(false)} />}
       {/* Material 3 Snackbar Toast */}
       {toast && (
         <div

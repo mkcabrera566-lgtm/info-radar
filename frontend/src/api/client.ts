@@ -44,6 +44,7 @@ export interface RelatedSource {
   source_category: string; url: string; published_at: string | null; fetched_at: string
 }
 export interface Item {
+  user_note: string; note_updated_at: string | null; has_note: boolean
   effective_score: number; score_reasons: string[]
   has_full_content: boolean; has_deep_analysis: boolean
   canonical_url: string; duplicate_count: number; related_sources: RelatedSource[]
@@ -95,7 +96,15 @@ async function request<T>(path: string, init?: RequestInit, text = false): Promi
   }
   return (text ? response.text() : response.json()) as Promise<T>
 }
+export type MarkdownExportScope = 'starred' | 'topic' | 'today' | 'notes'
+export interface MarkdownExportRequest {
+  scope: MarkdownExportScope; topic_id?: number; title?: string
+  include_ai_summary?: boolean; include_deep_analysis?: boolean; include_notes?: boolean; limit?: number
+}
+export interface MarkdownExportResponse { filename: string; title: string; item_count: number; content: string }
+
 export const api = {
+  exportMarkdown: (body: MarkdownExportRequest) => request<MarkdownExportResponse>('/export/markdown', { method: 'POST', body: JSON.stringify(body) }),
   markItemsRead: (body: MarkReadRequest = {}) => request<{ updated: number }>('/items/mark-read', { method: 'POST', body: JSON.stringify(body) }),
   topics: () => request<Topic[]>('/topics'),
   createTopic: (body: TopicCreate) => request<Topic>('/topics', { method: 'POST', body: JSON.stringify(body) }),
@@ -126,7 +135,7 @@ export const api = {
     return request<{ items: Item[]; total: number }>(`/items?${params}`, { signal })
   },
   getItem: (id: number, topicId?: number) => request<Item>(`/items/${id}${topicId === undefined ? '' : `?topic_id=${topicId}`}`),
-  updateItem: (id: number, body: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean }) => request<Item>(`/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  updateItem: (id: number, body: { is_read?: boolean; is_starred?: boolean; is_dismissed?: boolean; user_note?: string }) => request<Item>(`/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   extractItem: (id: number, force = false) => request<Item>(`/items/${id}/extract`, { method: 'POST', body: JSON.stringify({ force }) }),
   analyzeItem: (id: number, force = false) => request<Item>(`/items/${id}/analyze`, { method: 'POST', body: JSON.stringify({ force }) }),
   resummarize: (payload: { limit?: number; min_score?: number; category?: string } = {}) => request<{ updated: number; failed: number }>('/items/resummarize', { method: 'POST', body: JSON.stringify(payload) }),

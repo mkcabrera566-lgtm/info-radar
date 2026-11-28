@@ -38,6 +38,7 @@ from app.models import (
 )
 from app.services.briefing import generate_daily_briefing
 from app.services.copilot import chat_with_copilot
+from app.services.exporter import MarkdownExportRequest, MarkdownExportResponse, export_markdown
 from app.services.extractor import ExtractionError, InvalidUrlError, extract_article_content
 from app.services.pipeline import FetchRunResult, run_fetch
 from app.services.ranking import evaluate_item_ranking
@@ -92,6 +93,7 @@ class SourcePatch(PatchModel):
 
 
 class ItemPatch(PatchModel):
+    user_note: str | None = Field(default=None, max_length=4000)
     is_dismissed: bool | None = None
     is_read: bool | None = None
     is_starred: bool | None = None
@@ -212,6 +214,14 @@ class DigestToday(BaseModel):
     hot_tags: list[DigestTagStat] = Field(default_factory=list)
     top_items: list[ItemOut]
     fallback_items: list[ItemOut] = Field(default_factory=list)
+
+
+@router.post("/export/markdown", response_model=MarkdownExportResponse)
+def markdown_report(body: MarkdownExportRequest, repo: Repository):
+    try:
+        return export_markdown(repo, body)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get("/health")

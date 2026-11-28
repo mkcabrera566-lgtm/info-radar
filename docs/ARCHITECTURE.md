@@ -53,6 +53,8 @@
 | `score_mode` | TEXT | NOT NULL DEFAULT `'rule'`（`'llm'` \| `'rule'`，标记当前评分摘要来源，避免异常降级结果冒充 LLM 缓存） |
 | `is_muted` | INTEGER | NOT NULL DEFAULT 0（物化屏蔽标志，随 `mute_rules` 与条目写入同步更新，供 SQL 层真分页过滤） |
 | `muted_by_json` | TEXT | NOT NULL DEFAULT `'[]'`（物化命中的屏蔽词 JSON 数组） |
+| `user_note` | TEXT | NOT NULL DEFAULT `''`（用户个人阅读批注/笔记，0~4000 字符） |
+| `note_updated_at` | TEXT | ISO-8601 UTC 字符串（最近一次保存个人批注时间，清空时为 NULL），**可为 NULL** |
 
 辅助索引表：
 - `item_tags(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, norm_tag TEXT NOT NULL, PRIMARY KEY(item_id, norm_tag))`：供 SQL 层精确标签过滤与真分页。
@@ -167,12 +169,16 @@ interface ImportSourcesResult {
 - `GET /api/items/{id}`
   - 返回：包含完整 `full_content` 与 `deep_analysis` 的 `Item`（不存在返回 `404`）
 - `PATCH /api/items/{id}`
-  - 请求体：`{"is_read"?: boolean, "is_starred"?: boolean, "is_dismissed"?: boolean}`（隐藏不删除条目，也不联动 `is_read` 或 `is_starred`）
+  - 请求体：`{"is_read"?: boolean, "is_starred"?: boolean, "is_dismissed"?: boolean, "user_note"?: string}`（隐藏不删除条目，也不联动 `is_read` 或 `is_starred`；`user_note` 最长 4000 字符，trim 后为空串时清空笔记并置 `note_updated_at=null`，否则保存并更新 `note_updated_at` 及 FTS 索引）
   - 返回：`Item`
 - `POST /api/items/mark-read`
   - 请求体（均可选）：`{"item_ids"?: number[], "source_id"?: number, "category"?: string, "topic_id"?: number, "tag"?: string, "min_score"?: number, "since"?: string, "q"?: string}`
   - 行为：批量将符合条件的未读条目（未提供 `item_ids` 时仅限 `is_dismissed=0 AND is_muted=0` 的活跃未读条目）标记为 `is_read=1`；`topic_id` 不存在返回 `404`；幂等（重复调用返回 `updated: 0`）。
   - 返回：`{"updated": number}`
+- `POST /api/export/markdown`
+  - 请求体：`{"scope": "starred" | "topic" | "today" | "notes", "topic_id"?: number, "title"?: string, "include_ai_summary"?: boolean, "include_deep_analysis"?: boolean, "include_notes"?: boolean, "limit"?: number}`
+  - 行为：按范围导出结构化中文 Markdown 研报（可直接粘贴到 Obsidian / Notion / 飞书文档）；`scope="topic"` 时 `topic_id` 必填（缺失返回 `422`，不存在返回 `404`）；`limit` 默认 30（1~100）。
+  - 返回：`{"filename": string, "title": string, "item_count": number, "content": string}`
 
 `Item` 响应类型（严格可空性）：
 ```ts
@@ -196,6 +202,9 @@ interface Item {
   deep_analysis: string;       // 非空字符串，未解读或列表轻量模式时为 ""
   has_full_content: boolean;   // 是否已缓存网页正文
   has_deep_analysis: boolean;  // 是否已缓存 AI 深度解读
+  user_note: string;           // 个人批注笔记，列表轻量模式时为 ""
+  note_updated_at: string | null; // 最近保存批注的 ISO-8601 UTC 时间
+  has_note: boolean;           // 是否存在个人批注
   source_type: "rss" | "github_releases" | "hackernews" | "github_trending";
   title: string;
   url: string;

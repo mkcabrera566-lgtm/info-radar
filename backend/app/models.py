@@ -154,6 +154,9 @@ class ItemOut(BaseModel):
             data = {**data, "effective_score": data.get("score", 1)}
         return data
 
+    user_note: str = ""
+    note_updated_at: str | None = None
+    has_note: bool = False
     has_full_content: bool = False
     has_deep_analysis: bool = False
     canonical_url: str = ""

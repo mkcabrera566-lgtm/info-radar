@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   EyeOff,
+  FileDown,
   Inbox,
   Layers,
   LoaderCircle,
@@ -19,6 +20,7 @@ import { api, relativeTime, type DigestToday, type Item, type ItemSortBy, type S
 import { PAGE_SIZE, scoreBadgeStyle } from './shared'
 
 type Props = {
+  onExport: () => void
   onMarkAllRead: () => Promise<void>
   markingRead: boolean
   unreadView: boolean
@@ -56,6 +58,7 @@ type Props = {
 }
 
 export default function FeedList({
+  onExport,
   onMarkAllRead, markingRead, unreadView,
   topic, onClearTopic,
   dedup, onDedupChange, dedupDisabled,
@@ -170,6 +173,9 @@ export default function FeedList({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button type="button" onClick={onExport} className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[#5f6368] hover:bg-[#f1f3f6] dark:text-[#b5bcc9] dark:hover:bg-[#2b3142]">
+            <FileDown size={15} />导出研报
+          </button>
           <button type="button" onClick={() => void onMarkAllRead()}
             disabled={loading || markingRead || total === 0 || (!unreadView && !items.some(item => !item.is_read))}
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs text-[#5f6368] hover:bg-[#f1f3f6] disabled:cursor-not-allowed disabled:opacity-40 dark:text-[#b5bcc9] dark:hover:bg-[#2b3142]">
@@ -460,6 +466,7 @@ export default function FeedList({
 
                       <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#6c737f] dark:text-[#848d9f]">
                         <span className="font-medium text-[#4a4f59] dark:text-[#b5bcc9]">{item.source_name}</span>
+                        {item.has_note && <span className="rounded-full bg-[#e8f0fe] px-1.5 py-0.5 text-[10px] text-[#0b57d0] dark:bg-[#1d2d4a] dark:text-[#9ec5fe]">已批注</span>}
                         <span className="text-[#d0d5dd] dark:text-[#3b4254]">·</span>
                         <time dateTime={item.published_at ?? item.fetched_at}>
                           {relativeTime(item.published_at ?? item.fetched_at)}
