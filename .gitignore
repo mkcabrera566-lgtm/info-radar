@@ -3,7 +3,9 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+.pytest-*/
 .ruff_cache/
+.uv-cache/
 
 # Node / Frontend
 node_modules/
